@@ -1,10 +1,123 @@
-/* Basic setup only – no design yet */
+/* ---------- Theme colours ---------- */
+:root,
+:root[data-theme="light"] {
+  --bg: #fafafa;
+  --text: #222;
+  --bar-bg: #ffffff;
+  --bar-border: #e2e2e2;
+  --dot: rgba(0, 0, 0, 0.18);
+  --button-bg: rgba(255, 255, 255, 0.85);
+  --button-border: #cfcfcf;
+}
+
+:root[data-theme="dark"] {
+  --bg: #1b1b1f;
+  --text: #eaeaea;
+  --bar-bg: #232328;
+  --bar-border: #34343a;
+  --dot: rgba(255, 255, 255, 0.16);
+  --button-bg: rgba(40, 40, 46, 0.85);
+  --button-border: #45454d;
+}
+
+/* ---------- Dot grid defaults (customisable later) ---------- */
+:root {
+  --grid-spacing: 32px;
+  --dot-size: 1.5px;
+}
+
+/* ---------- Page layout ---------- */
 *, *::before, *::after {
   box-sizing: border-box;
 }
 
-body {
+html, body {
   margin: 0;
-  padding: 1rem;
+  height: 100%;
+  overflow: hidden;            /* nothing scrolls */
+  overscroll-behavior: none;   /* no pull-to-refresh bounce */
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
   font-family: system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* ---------- Top bar (~1/10 of the screen) ---------- */
+#top-bar {
+  flex: 0 0 auto;
+  height: 10dvh;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 1rem;
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--bar-border);
+}
+
+#logo {
+  font-weight: 700;
+  font-size: 1.3rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+#bar-right {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* ---------- Drawing pad ---------- */
+#pad {
+  position: relative;
+  flex: 1 1 auto;
+  touch-action: none;          /* no scrolling or zooming while drawing */
+  background-image: radial-gradient(circle, var(--dot) var(--dot-size), transparent calc(var(--dot-size) + 0.5px));
+  background-size: var(--grid-spacing) var(--grid-spacing);
+  background-position: center;
+}
+
+#ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+}
+
+/* Buttons float over the bottom of the pad */
+#pad-buttons {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  pointer-events: none;        /* only the buttons themselves catch taps */
+}
+
+/* ---------- Buttons ---------- */
+button {
+  pointer-events: auto;
+  touch-action: manipulation;
+  font: inherit;
+  color: inherit;
+  background: var(--button-bg);
+  border: 1px solid var(--button-border);
+  border-radius: 8px;
+  padding: 0.5rem 1.1rem;
+  cursor: pointer;
+}
+
+#theme-toggle {
+  font-size: 1.1rem;
+  padding: 0.3rem 0.7rem;
 }

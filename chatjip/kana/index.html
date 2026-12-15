@@ -2,14 +2,26 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Kana trainer – Chatjip</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <h1>Kana trainer</h1>
-  <p id="status">Loading…</p>
-  <div id="pad-area"></div>
+  <header id="top-bar">
+    <a id="logo" href="../">Chatjip</a>
+    <div id="bar-right">
+      <button id="theme-toggle" type="button" aria-label="Toggle light/dark theme"></button>
+    </div>
+  </header>
+
+  <main id="pad">
+    <canvas id="ink"></canvas>
+    <div id="pad-buttons">
+      <button id="undo-btn" type="button">Undo</button>
+      <button id="clear-btn" type="button">Clear</button>
+    </div>
+  </main>
+
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
