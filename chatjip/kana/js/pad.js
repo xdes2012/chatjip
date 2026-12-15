@@ -11,13 +11,10 @@ import { getTheme } from './theme.js';
 
 export function createPad(inkCanvas, liveCanvas) {
   const ink = inkCanvas.getContext('2d');
-  // "desynchronized" lets Chrome send the live stroke to the screen sooner.
-  // Browsers that don't support it just ignore the option.
-  const live = liveCanvas.getContext('2d', { desynchronized: true });
+  const live = liveCanvas.getContext('2d');
 
   const strokes = [];        // finished strokes
   let current = null;        // stroke being drawn right now
-  let predicted = [];        // browser's guess of where the pen is heading (drawn, never saved)
   let activePointer = null;  // only one pointer draws at a time (ignores palms/second fingers)
   let framePending = false;  // is a live redraw already booked for the next frame?
   let rect = null;           // pad position on screen, measured on resize only
@@ -80,7 +77,7 @@ export function createPad(inkCanvas, liveCanvas) {
     clearCanvas(live);
     if (!current) return;
     styleInk(live);
-    drawStroke(live, predicted.length ? current.concat(predicted) : current);
+    drawStroke(live, current);
   }
 
   // Books one live redraw for the next screen frame, however many events arrive
@@ -111,7 +108,6 @@ export function createPad(inkCanvas, liveCanvas) {
     activePointer = e.pointerId;
     liveCanvas.setPointerCapture(e.pointerId);               // keep the stroke even when passing under buttons
     current = [toPoint(e)];
-    predicted = [];
     requestLiveFrame();
   });
 
@@ -120,8 +116,6 @@ export function createPad(inkCanvas, liveCanvas) {
     // Coalesced events give the in-between points for smoother lines
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of (events.length ? events : [e])) current.push(toPoint(ev));
-    // Predicted events (Chrome) let the line run slightly ahead of the finger
-    predicted = e.getPredictedEvents ? e.getPredictedEvents().map(toPoint) : [];
     requestLiveFrame();
   });
 
@@ -134,7 +128,6 @@ export function createPad(inkCanvas, liveCanvas) {
       drawStroke(ink, current);   // add just this stroke to the ink canvas
     }
     current = null;
-    predicted = [];
     requestLiveFrame();           // clears the live canvas
   }
   liveCanvas.addEventListener('pointerup', endStroke);
