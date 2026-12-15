@@ -42,7 +42,6 @@ body {
   display: flex;
   flex-direction: column;
   height: 100dvh;
-  font-family: system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
   -webkit-user-select: none;
@@ -84,7 +83,8 @@ body {
   background-position: center;
 }
 
-#ink {
+#ink,
+#live {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -112,7 +112,7 @@ button {
   color: inherit;
   background: var(--button-bg);
   border: 1px solid var(--button-border);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 0.5rem 1.1rem;
   cursor: pointer;
 }

@@ -5,7 +5,10 @@ import { createPad } from './pad.js';
 
 initTheme(document.getElementById('theme-toggle'));
 
-const pad = createPad(document.getElementById('ink'));
+const pad = createPad(
+  document.getElementById('ink'),
+  document.getElementById('live'),
+);
 onThemeChange(() => pad.redraw());   // pen colour changes with the theme
 
 // Buttons
