@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Checker tests – Chatjip</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1rem; line-height: 1.4; }
+    h2 { margin-top: 1.5rem; }
+    .ok { color: #1a7f37; }
+    .bad { color: #c0392b; }
+    table { border-collapse: collapse; }
+    td, th { border: 1px solid #ccc; padding: 0.2rem 0.5rem; text-align: left; }
+    select { font: inherit; }
+  </style>
+</head>
+<body>
+  <h1>Checker tests</h1>
+  <p>
+    Neatness:
+    <select id="neatness">
+      <option>lenient</option>
+      <option>fair</option>
+      <option>rigorous</option>
+    </select>
+  </p>
+  <div id="out">Running…</div>
+
+  <script type="module">
+    import { prepareKana, check, NEATNESS } from '../kana/js/checker.js';
+
+    const out = document.getElementById('out');
+    const neatnessSelect = document.getElementById('neatness');
+    const data = await (await fetch('../data/kana.json')).json();
+    const all = prepareKana(data.kana);
+    const raw = Object.fromEntries(data.kana.map(k => [k.char, k.strokes]));
+
+    // Repeatable random numbers, so every run tests the same wobbly drawings
+    function seededRandom(seed) {
+      return () => {
+        seed = (seed * 1664525 + 1013904223) % 4294967296;
+        return seed / 4294967296;
+      };
+    }
+
+    // A hand-drawn-ish copy of a kana: slightly stretched, rotated, shifted strokes and shaky points
+    function wobble(strokes, rand) {
+      const sx = 0.9 + rand() * 0.2, sy = 0.9 + rand() * 0.2;
+      const angle = (rand() - 0.5) * 0.15;
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      return strokes.map(s => {
+        const dx = (rand() - 0.5) * 5, dy = (rand() - 0.5) * 5;   // whole-stroke shift (grid is 109)
+        return s.map(([x, y]) => {
+          const px = x * sx, py = y * sy;
+          return [
+            px * cos - py * sin + dx + (rand() - 0.5) * 2,
+            px * sin + py * cos + dy + (rand() - 0.5) * 2,
+          ];
+        });
+      });
+    }
+
+    function run() {
+      const neatness = neatnessSelect.value;
+      const opts = { neatness };
+      const html = [`<p>Threshold: ${NEATNESS[neatness]}</p>`];
+      const fails = [];
+
+      // 1. Every model passes as itself
+      let selfPass = 0;
+      for (const k of all) {
+        const r = check(raw[k.char], k, all, opts);
+        if (r.status === 'pass') selfPass++;
+        else fails.push(`${k.char} model did not pass as itself (${r.status})`);
+      }
+
+      // 2. Every model fails as every other kana with the same stroke count
+      let crossTotal = 0, crossOk = 0;
+      for (const k of all) {
+        for (const t of all) {
+          if (t === k || raw[t.char].length !== raw[k.char].length) continue;
+          if ((k.char === 'へ' && t.char === 'ヘ') || (k.char === 'ヘ' && t.char === 'へ')) continue;
+          crossTotal++;
+          const r = check(raw[k.char], t, all, opts);
+          if (r.status === 'no-match') crossOk++;
+          else fails.push(`${k.char} model gave "${r.status}" as ${t.char}`);
+        }
+      }
+
+      // 3. Wobbly copies still pass (5 per kana)
+      const rand = seededRandom(42);
+      let wobbleTotal = 0, wobbleOk = 0;
+      const wobbleFails = {};
+      for (const k of all) {
+        for (let i = 0; i < 5; i++) {
+          wobbleTotal++;
+          const r = check(wobble(raw[k.char], rand), k, all, opts);
+          if (r.status === 'pass') wobbleOk++;
+          else wobbleFails[k.char] = (wobbleFails[k.char] || 0) + 1;
+        }
+      }
+
+      // 4. Swapped and reversed strokes are caught as "wrong" with the right reason
+      let wrongTotal = 0, wrongOk = 0;
+      for (const k of all) {
+        const s = raw[k.char];
+        if (s.length >= 2) {
+          wrongTotal++;
+          const swapped = [s[1], s[0], ...s.slice(2)];
+          const r = check(swapped, k, all, opts);
+          if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'order')) wrongOk++;
+          else fails.push(`${k.char} strokes 1↔2 swapped gave "${r.status}"`);
+        }
+        const longest = s.reduce((best, st, i) => (st.length > s[best].length ? i : best), 0);
+        wrongTotal++;
+        const reversed = s.map((st, i) => (i === longest ? [...st].reverse() : st));
+        const r = check(reversed, k, all, opts);
+        if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'direction' && m.stroke === longest + 1)) wrongOk++;
+        else fails.push(`${k.char} stroke ${longest + 1} reversed gave "${r.status}"`);
+      }
+
+      const line = (label, ok, total) =>
+        `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
+      html.push('<h2>Summary</h2><ul>',
+        line('Models pass as themselves', selfPass, all.length),
+        line('Models fail as other kana', crossOk, crossTotal),
+        line('Wobbly copies pass', wobbleOk, wobbleTotal),
+        line('Swapped/reversed strokes caught as wrong', wrongOk, wrongTotal),
+        '</ul>');
+
+      if (Object.keys(wobbleFails).length) {
+        html.push('<h2>Wobbly copies that failed</h2><p>' +
+          Object.entries(wobbleFails).map(([c, n]) => `${c} ×${n}`).join(', ') + '</p>');
+      }
+      if (fails.length) {
+        html.push('<h2>Failures</h2><ul>' + fails.map(f => `<li class="bad">${f}</li>`).join('') + '</ul>');
+      }
+      out.innerHTML = html.join('');
+    }
+
+    neatnessSelect.addEventListener('change', run);
+    run();
+  </script>
+</body>
+</html>
