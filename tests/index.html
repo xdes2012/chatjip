@@ -37,15 +37,17 @@
   <h2>Record</h2>
   <p>
     Kana: <select id="rec-kana"></select>
+    <label><input type="checkbox" id="show-model"> Show model</label>
   </p>
   <div id="rec-pad">
+    <canvas id="rec-model"></canvas>
     <canvas id="rec-ink"></canvas>
     <canvas id="rec-live"></canvas>
   </div>
   <div id="rec-result"></div>
   <p>
-    <button id="save-good" type="button">Save as good</button>
-    <button id="save-bad" type="button">Save as bad</button>
+    <button id="save-good" type="button">Save as good (G)</button>
+    <button id="save-bad" type="button">Save as bad (B)</button>
     <button id="rec-clear" type="button">Clear</button>
   </p>
   <p>
@@ -133,7 +135,33 @@
       document.getElementById('rec-live'),
       showLiveResult,
     );
-    kanaSelect.addEventListener('change', showLiveResult);
+    kanaSelect.addEventListener('change', () => { showLiveResult(); drawModel(); });
+
+    // Faint textbook model behind the pad (test page only)
+    const modelCanvas = document.getElementById('rec-model');
+    const showModel = document.getElementById('show-model');
+    function drawModel() {
+      const rect = modelCanvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      modelCanvas.width = Math.round(rect.width * dpr);
+      modelCanvas.height = Math.round(rect.height * dpr);
+      const ctx = modelCanvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!showModel.checked) return;
+      const scale = rect.width / 109;           // KanjiVG grid is 109 x 109
+      ctx.strokeStyle = 'rgba(200, 40, 40, 0.25)';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const st of raw[kanaSelect.value]) {
+        ctx.beginPath();
+        st.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
+        ctx.stroke();
+      }
+    }
+    showModel.addEventListener('change', drawModel);
+    window.addEventListener('resize', drawModel);
+    drawModel();
 
     // Points saved as [x, y, ms since the drawing started], rounded to keep the file small
     function snapshot() {
@@ -156,6 +184,14 @@
     document.getElementById('save-good').addEventListener('click', () => save('good'));
     document.getElementById('save-bad').addEventListener('click', () => save('bad'));
     document.getElementById('rec-clear').addEventListener('click', pad.clear);
+
+    // Shortcuts: G = save as good, B = save as bad (ignored while a dropdown has focus)
+    document.addEventListener('keydown', e => {
+      if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+      const key = e.key.toLowerCase();
+      if (key === 'g') save('good');
+      if (key === 'b') save('bad');
+    });
 
     document.getElementById('download').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify(allDrawings())], { type: 'application/json' });
@@ -227,7 +263,9 @@
 
     function runSelfTest() {
       const neatness = neatnessSelect.value;
-      const html = [`<p>Limits: average ${NEATNESS[neatness].mean}, worst stroke ${NEATNESS[neatness].worst}</p>`];
+      const pr = NEATNESS[neatness];
+      const html = [`<p>Profile: average ${pr.mean}, worst stroke ${pr.worst}, stretch ${pr.stretch}×, ` +
+        `elastic slide ${pr.band}, length balance ${pr.lengthTol === null ? 'off' : '±' + pr.lengthTol * 100 + '%'}</p>`];
       const fails = [];
 
       // 1. Every model passes as itself
