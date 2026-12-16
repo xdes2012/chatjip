@@ -17,8 +17,17 @@ What we've agreed so far. Anything not covered here gets decided case by case.
 | Setting | Options | Default |
 |---|---|---|
 | Strict mode | on / off | off |
-| Neatness | lenient / fair / rigorous | lenient |
+| Neatness | lenient / fair / rigorous | fair |
 | Quickness | relaxed / fast / lightning (time scaled by stroke count) | relaxed |
+
+Neatness profiles (in `kana/js/checker.js`):
+
+| | Lenient | Fair | Rigorous |
+|---|---|---|---|
+| Average / worst stroke | 0.16 / 0.34 | 0.11 / 0.24 | 0.06 / 0.13 |
+| Width/height stretch | 2× | 1.5× | 1.2× |
+| Elastic slide (of 20 points) | 4 | 3 | 2 |
+| Stroke length balance | off | ±50% | ±30% |
 
 Customisation (colours, grid type dots/lines and their settings, pen thickness, pencil/pen style) comes in its own settings step after the game loop. Pencil = even line; pen = width varies with speed (plus real pressure where the device has it).
 

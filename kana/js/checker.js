@@ -20,8 +20,8 @@
 
 const POINTS = 20;              // points per stroke after re-spacing
 
-// Neatness profiles. Lenient matches the old Claude trainer; fair and rigorous
-// are first guesses until tuned with real drawings.
+// Neatness profiles. Lenient matches the old Claude trainer; fair (the default)
+// and rigorous were tuned by hand-testing.
 //   mean, worst: distance limits in box units (average over strokes, worst single stroke)
 //   stretch:     how far width and height may scale apart (2 = up to 2x)
 //   band:        elastic matching – how many places (out of 20) a point may slide
@@ -29,8 +29,8 @@ const POINTS = 20;              // points per stroke after re-spacing
 //                length may differ from the model's (0.3 = ±30%); null = off
 export const NEATNESS = {
   lenient:  { mean: 0.16, worst: 0.34, stretch: 2,   band: 4, lengthTol: null },
-  fair:     { mean: 0.12, worst: 0.26, stretch: 1.5, band: 3, lengthTol: 0.5 },
-  rigorous: { mean: 0.08, worst: 0.17, stretch: 1.2, band: 2, lengthTol: 0.3 },
+  fair:     { mean: 0.11, worst: 0.24, stretch: 1.5, band: 3, lengthTol: 0.5 },
+  rigorous: { mean: 0.06, worst: 0.13, stretch: 1.2, band: 2, lengthTol: 0.3 },
 };
 const RIVAL_MARGIN = 0.85;      // another kana must score below 85% of the target's score to reject it
 const ORDER_MARGIN = 0.6;       // a reordering must score below 60% of the drawn order to count as an order mistake
@@ -211,14 +211,14 @@ export function prepareKana(kanaList) {
 //   drawnStrokes: array of strokes, each an array of points ({x,y} or [x,y])
 //   target:       one entry from prepareKana()
 //   all:          the full prepareKana() list (for the lookalike check)
-//   options:      { neatness: 'lenient' | 'fair' | 'rigorous' }
+//   options:      { neatness: 'lenient' | 'fair' | 'rigorous' }   (default: fair)
 // Returns one of:
 //   { status: 'pass', form, score }              score = average stroke distance
 //   { status: 'wrong', form, mistakes, score }   right character, wrong order/direction
 //   { status: 'wait' }                            could still become a match with more strokes
 //   { status: 'no-match' }                        messy or a different character (silent)
 export function check(drawnStrokes, target, all, options = {}) {
-  const profile = NEATNESS[options.neatness || 'lenient'];
+  const profile = NEATNESS[options.neatness || 'fair'];
   const count = drawnStrokes.length;
   const maxCount = Math.max(...target.forms.map(f => f.count));
   const forms = target.forms.filter(f => f.count === count);
