@@ -9,7 +9,8 @@
 import { settings } from './settings.js';
 import { getTheme } from './theme.js';
 
-export function createPad(inkCanvas, liveCanvas) {
+// onChange (optional) is called after a stroke ends, and after undo or clear.
+export function createPad(inkCanvas, liveCanvas, onChange = () => {}) {
   const ink = inkCanvas.getContext('2d');
   const live = liveCanvas.getContext('2d');
 
@@ -129,6 +130,7 @@ export function createPad(inkCanvas, liveCanvas) {
     }
     current = null;
     requestLiveFrame();           // clears the live canvas
+    onChange();
   }
   liveCanvas.addEventListener('pointerup', endStroke);
   liveCanvas.addEventListener('pointercancel', endStroke);
@@ -138,12 +140,14 @@ export function createPad(inkCanvas, liveCanvas) {
     if (current) return;   // don't undo mid-stroke
     strokes.pop();
     redrawInk();
+    onChange();
   }
 
   function clear() {
     if (current) return;
     strokes.length = 0;
     redrawInk();
+    onChange();
   }
 
   window.addEventListener('resize', resize);

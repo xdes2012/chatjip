@@ -9,9 +9,18 @@
     h2 { margin-top: 1.5rem; }
     .ok { color: #1a7f37; }
     .bad { color: #c0392b; }
-    table { border-collapse: collapse; }
-    td, th { border: 1px solid #ccc; padding: 0.2rem 0.5rem; text-align: left; }
-    select { font: inherit; }
+    select, button { font: inherit; }
+    button { padding: 0.3rem 0.8rem; }
+    #rec-pad {
+      position: relative;
+      width: min(90vw, 360px);
+      aspect-ratio: 1;
+      border: 1px solid #999;
+      touch-action: none;
+      margin: 0.5rem 0;
+    }
+    #rec-pad canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #rec-result { min-height: 1.4em; font-weight: bold; }
   </style>
 </head>
 <body>
@@ -24,16 +33,172 @@
       <option>rigorous</option>
     </select>
   </p>
+
+  <h2>Record</h2>
+  <p>
+    Kana: <select id="rec-kana"></select>
+  </p>
+  <div id="rec-pad">
+    <canvas id="rec-ink"></canvas>
+    <canvas id="rec-live"></canvas>
+  </div>
+  <div id="rec-result"></div>
+  <p>
+    <button id="save-good" type="button">Save as good</button>
+    <button id="save-bad" type="button">Save as bad</button>
+    <button id="rec-clear" type="button">Clear</button>
+  </p>
+  <p>
+    <span id="rec-count"></span>
+    <button id="download" type="button">Download drawings.json</button>
+  </p>
+
+  <h2>Your drawings</h2>
+  <div id="drawings-out"></div>
+
+  <h2>Self-test</h2>
   <div id="out">Running…</div>
 
   <script type="module">
     import { prepareKana, check, NEATNESS } from '../kana/js/checker.js';
+    import { createPad } from '../kana/js/pad.js';
+    import { getTheme } from '../kana/js/theme.js';
 
-    const out = document.getElementById('out');
     const neatnessSelect = document.getElementById('neatness');
     const data = await (await fetch('../data/kana.json')).json();
     const all = prepareKana(data.kana);
+    const byChar = Object.fromEntries(all.map(k => [k.char, k]));
     const raw = Object.fromEntries(data.kana.map(k => [k.char, k.strokes]));
+    const opts = () => ({ neatness: neatnessSelect.value });
+
+    // ---------- Saved drawings ----------
+    // Committed drawings come from drawings.json; new ones are kept in this
+    // browser until you download a fresh drawings.json and commit it.
+    const STORAGE_KEY = 'chatjip-test-drawings';
+
+    let fileDrawings = [];
+    try {
+      const res = await fetch('drawings.json', { cache: 'no-store' });
+      if (res.ok) fileDrawings = await res.json();
+    } catch (e) { /* no file yet */ }
+
+    function loadLocal() {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch (e) { return []; }
+    }
+    function saveLocal(list) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
+    }
+
+    // Drop local drawings that are already in drawings.json (matched by id)
+    const fileIds = new Set(fileDrawings.map(d => d.id));
+    let localDrawings = loadLocal().filter(d => !fileIds.has(d.id));
+    saveLocal(localDrawings);
+
+    const allDrawings = () => [...fileDrawings, ...localDrawings];
+
+    // ---------- Record ----------
+    const kanaSelect = document.getElementById('rec-kana');
+    for (const k of all) {
+      const opt = document.createElement('option');
+      opt.value = k.char;
+      opt.textContent = `${k.char}  ${k.romaji}`;
+      kanaSelect.appendChild(opt);
+    }
+
+    const padBox = document.getElementById('rec-pad');
+    padBox.style.background = getTheme() === 'dark' ? '#1b1b1f' : '#fff';
+    const resultEl = document.getElementById('rec-result');
+
+    function describe(r) {
+      if (r.status === 'pass') return `pass (score ${r.score.toFixed(3)})`;
+      if (r.status === 'wrong') {
+        const m = r.mistakes.map(m => m.type === 'order'
+          ? `stroke ${m.stroke} should be stroke ${m.shouldBe}`
+          : `stroke ${m.stroke} backwards`).join(', ');
+        return `wrong: ${m} (score ${r.score.toFixed(3)})`;
+      }
+      return r.status;
+    }
+
+    function showLiveResult() {
+      const strokes = pad.getStrokes();
+      if (!strokes.length) { resultEl.textContent = ''; return; }
+      const r = check(strokes, byChar[kanaSelect.value], all, opts());
+      resultEl.textContent = describe(r);
+      resultEl.className = r.status === 'pass' ? 'ok' : r.status === 'wrong' ? 'bad' : '';
+    }
+
+    const pad = createPad(
+      document.getElementById('rec-ink'),
+      document.getElementById('rec-live'),
+      showLiveResult,
+    );
+    kanaSelect.addEventListener('change', showLiveResult);
+
+    // Points saved as [x, y, ms since the drawing started], rounded to keep the file small
+    function snapshot() {
+      const strokes = pad.getStrokes();
+      const t0 = strokes[0][0].t;
+      return strokes.map(s => s.map(p => [
+        Math.round(p.x * 10) / 10,
+        Math.round(p.y * 10) / 10,
+        Math.round(p.t - t0),
+      ]));
+    }
+
+    function save(label) {
+      if (!pad.getStrokes().length) return;
+      localDrawings.push({ id: Date.now(), char: kanaSelect.value, label, strokes: snapshot() });
+      saveLocal(localDrawings);
+      pad.clear();
+      runDrawings();
+    }
+    document.getElementById('save-good').addEventListener('click', () => save('good'));
+    document.getElementById('save-bad').addEventListener('click', () => save('bad'));
+    document.getElementById('rec-clear').addEventListener('click', pad.clear);
+
+    document.getElementById('download').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(allDrawings())], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'drawings.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+
+    // ---------- Check every saved drawing ----------
+    // Good drawings should pass; bad drawings should not.
+    function runDrawings() {
+      const list = allDrawings();
+      document.getElementById('rec-count').textContent =
+        `${list.length} drawings saved (${localDrawings.length} not yet in drawings.json)`;
+
+      const out = document.getElementById('drawings-out');
+      if (!list.length) { out.textContent = 'None yet.'; return; }
+
+      const number = {};   // counts drawings per kana + label, for names like "good あ #3"
+      let good = 0, goodOk = 0, bad = 0, badOk = 0;
+      const wrongResults = [];
+      for (const d of list) {
+        const key = `${d.label} ${d.char}`;
+        number[key] = (number[key] || 0) + 1;
+        const r = check(d.strokes, byChar[d.char], all, opts());
+        const passed = r.status === 'pass';
+        if (d.label === 'good') { good++; if (passed) goodOk++; else wrongResults.push(`${key} #${number[key]} gave ${describe(r)}`); }
+        else { bad++; if (!passed) badOk++; else wrongResults.push(`${key} #${number[key]} gave ${describe(r)}`); }
+      }
+
+      const line = (label, ok, total) =>
+        `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
+      out.innerHTML = '<ul>' +
+        line('Good drawings pass', goodOk, good) +
+        line('Bad drawings rejected', badOk, bad) + '</ul>' +
+        (wrongResults.length
+          ? '<p>Results that don\'t match their label:</p><ul>' + wrongResults.map(w => `<li class="bad">${w}</li>`).join('') + '</ul>'
+          : '');
+    }
+
+    // ---------- Self-test (KanjiVG models) ----------
 
     // Repeatable random numbers, so every run tests the same wobbly drawings
     function seededRandom(seed) {
@@ -60,16 +225,15 @@
       });
     }
 
-    function run() {
+    function runSelfTest() {
       const neatness = neatnessSelect.value;
-      const opts = { neatness };
       const html = [`<p>Threshold: ${NEATNESS[neatness]}</p>`];
       const fails = [];
 
       // 1. Every model passes as itself
       let selfPass = 0;
       for (const k of all) {
-        const r = check(raw[k.char], k, all, opts);
+        const r = check(raw[k.char], k, all, opts());
         if (r.status === 'pass') selfPass++;
         else fails.push(`${k.char} model did not pass as itself (${r.status})`);
       }
@@ -81,7 +245,7 @@
           if (t === k || raw[t.char].length !== raw[k.char].length) continue;
           if ((k.char === 'へ' && t.char === 'ヘ') || (k.char === 'ヘ' && t.char === 'へ')) continue;
           crossTotal++;
-          const r = check(raw[k.char], t, all, opts);
+          const r = check(raw[k.char], t, all, opts());
           if (r.status === 'no-match') crossOk++;
           else fails.push(`${k.char} model gave "${r.status}" as ${t.char}`);
         }
@@ -94,7 +258,7 @@
       for (const k of all) {
         for (let i = 0; i < 5; i++) {
           wobbleTotal++;
-          const r = check(wobble(raw[k.char], rand), k, all, opts);
+          const r = check(wobble(raw[k.char], rand), k, all, opts());
           if (r.status === 'pass') wobbleOk++;
           else wobbleFails[k.char] = (wobbleFails[k.char] || 0) + 1;
         }
@@ -107,21 +271,21 @@
         if (s.length >= 2) {
           wrongTotal++;
           const swapped = [s[1], s[0], ...s.slice(2)];
-          const r = check(swapped, k, all, opts);
+          const r = check(swapped, k, all, opts());
           if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'order')) wrongOk++;
           else fails.push(`${k.char} strokes 1↔2 swapped gave "${r.status}"`);
         }
         const longest = s.reduce((best, st, i) => (st.length > s[best].length ? i : best), 0);
         wrongTotal++;
         const reversed = s.map((st, i) => (i === longest ? [...st].reverse() : st));
-        const r = check(reversed, k, all, opts);
+        const r = check(reversed, k, all, opts());
         if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'direction' && m.stroke === longest + 1)) wrongOk++;
         else fails.push(`${k.char} stroke ${longest + 1} reversed gave "${r.status}"`);
       }
 
       const line = (label, ok, total) =>
         `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
-      html.push('<h2>Summary</h2><ul>',
+      html.push('<ul>',
         line('Models pass as themselves', selfPass, all.length),
         line('Models fail as other kana', crossOk, crossTotal),
         line('Wobbly copies pass', wobbleOk, wobbleTotal),
@@ -129,17 +293,18 @@
         '</ul>');
 
       if (Object.keys(wobbleFails).length) {
-        html.push('<h2>Wobbly copies that failed</h2><p>' +
+        html.push('<p>Wobbly copies that failed: ' +
           Object.entries(wobbleFails).map(([c, n]) => `${c} ×${n}`).join(', ') + '</p>');
       }
       if (fails.length) {
-        html.push('<h2>Failures</h2><ul>' + fails.map(f => `<li class="bad">${f}</li>`).join('') + '</ul>');
+        html.push('<p>Failures:</p><ul>' + fails.map(f => `<li class="bad">${f}</li>`).join('') + '</ul>');
       }
-      out.innerHTML = html.join('');
+      document.getElementById('out').innerHTML = html.join('');
     }
 
-    neatnessSelect.addEventListener('change', run);
-    run();
+    neatnessSelect.addEventListener('change', () => { runDrawings(); runSelfTest(); showLiveResult(); });
+    runDrawings();
+    runSelfTest();
   </script>
 </body>
 </html>
