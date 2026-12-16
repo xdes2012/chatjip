@@ -227,7 +227,7 @@
 
     function runSelfTest() {
       const neatness = neatnessSelect.value;
-      const html = [`<p>Threshold: ${NEATNESS[neatness]}</p>`];
+      const html = [`<p>Limits: average ${NEATNESS[neatness].mean}, worst stroke ${NEATNESS[neatness].worst}</p>`];
       const fails = [];
 
       // 1. Every model passes as itself
