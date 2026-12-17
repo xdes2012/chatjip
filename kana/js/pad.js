@@ -18,7 +18,7 @@ export function createPad(inkCanvas, liveCanvas, onChange = () => {}) {
   let current = null;        // stroke being drawn right now
   let activePointer = null;  // only one pointer draws at a time (ignores palms/second fingers)
   let framePending = false;  // is a live redraw already booked for the next frame?
-  let rect = null;           // pad position on screen, measured on resize only
+  let rect = null;           // pad position on screen, measured on resize and at the start of each stroke
 
   // ---------- Sizing ----------
   // Canvases are drawn at the screen's real pixel density so lines stay sharp.
@@ -107,6 +107,7 @@ export function createPad(inkCanvas, liveCanvas, onChange = () => {}) {
     if (activePointer !== null) return;                     // already drawing with another pointer
     if (e.pointerType === 'mouse' && e.button !== 0) return; // left click only
     activePointer = e.pointerId;
+    rect = liveCanvas.getBoundingClientRect();               // the page may have scrolled or moved since
     liveCanvas.setPointerCapture(e.pointerId);               // keep the stroke even when passing under buttons
     current = [toPoint(e)];
     requestLiveFrame();
