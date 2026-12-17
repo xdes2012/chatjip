@@ -6,6 +6,7 @@ What we've agreed so far. Anything not covered here gets decided case by case.
 - **Lightweight first:** plain HTML, CSS and JavaScript, no frameworks, no extras that weren't agreed.
 - **Hosting:** GitHub Pages for now; logins, stats and chat later (all saving goes through one module so it can move to a server).
 - **Phones are required:** mouse, finger and pen all work (Pointer Events).
+- **Good drawings rejected matter more than bad drawings passed.** When a rule can't do both, it errs on the side of passing.
 
 ## Kana set
 - First version: the 46 base hiragana and 46 base katakana (no ゐ ゑ ヰ ヱ). Two modes: hiragana, katakana.
@@ -17,7 +18,7 @@ What we've agreed so far. Anything not covered here gets decided case by case.
 | Setting | Options | Default |
 |---|---|---|
 | Strict mode | on / off | off |
-| Neatness | lenient / fair / rigorous | fair |
+| Neatness | lenient / fair / rigorous (the setting notes that lenient shouldn't be used while learning the language) | fair |
 | Quickness | relaxed / fast / lightning (time scaled by stroke count) | relaxed |
 
 Neatness profiles (in `kana/js/checker.js`):
@@ -28,16 +29,19 @@ Neatness profiles (in `kana/js/checker.js`):
 | Width/height stretch | 2× | 1.5× | 1.2× |
 | Elastic slide (of 20 points) | 4 | 3 | 2 |
 | Stroke length balance | off | ±50% | ±30% |
-| Stroke ends (start and finish near the model's) | within 0.28 | within 0.25 | within 0.25 |
+| Stroke ends (each stroke's start-to-finish span near the model's; see below) | within 0.35 | within 0.25 | within 0.25 |
 | Hook direction (either side of the model's) | not checked (strict: 90°) | 60° | 45° |
 | Curves stay curves (model stroke clearly curved) | off | bow ≥ 40% of model's | bow ≥ 60% |
-| Not squarish (section by section: no corner much sharper than the model's at that point) | off | at most 40° sharper, and corners under 80° allowed | at most 25° sharper, corners under 70° allowed |
+| Not squarish (see below) | off | corner ≥ 35° sharper than the model's, plus an extra side or bunched turning (≥ 0.2) | ≥ 25° sharper, bunching ≥ 0.15 |
 | Corners stay corners (model turns > 70°) | off | off | turn ≥ 45° |
 
 - At every level: stroke order and direction enforced, the lookalike check, and the swapped-similar-strokes order check.
 - The shape check only looks at the middle of each stroke (the ends are left out, more on short strokes), so pen flicks when landing or lifting off don't count. It skips short strokes (dots, ticks), leaves out hooks, and only asks clearly curved strokes (bow over 0.2) to stay curved, so slightly bowed lines may be drawn straight.
 - Rule: the shape check must never reject natural variations that passed before it existed (checked by the "natural variations" self-test).
-- Squarishness skips the first and last 20% of a stroke and strokes shorter than half the character. Hook direction isn't checked on tiny flicks (with strict off).
+- **Squarishness** (tuned on the recorded feedback, so that it rejects none of the good drawings at fair): judged on the middle 60% of each curved stroke (hooks left out; strokes shorter than half the character and straight model strokes skipped, and only where the model turns at least 60° in total). A section is squarish when a corner is much sharper than the model's at that point **and** either it adds an extra side (a corner over 55° where the model curves smoothly) or the turning is bunched into a few sharp corners (share of the turning in the 3 sharpest points, compared with the model's).
+- **Stroke ends:** each stroke's start-to-finish span must be close to the model's (with strict off, the hookless span also counts). A stroke that runs on past the model's end (or starts before it) still passes when the extra bit continues in the same direction (within 45°) and crosses nothing, its own stroke included, so it can't make a new shape such as a loop. So お's and し's natural run-ons pass, while た's overlong second stroke, which crosses, is still caught.
+- Hook direction isn't checked on tiny flicks (with strict off). A pen flick after a proper hook can be picked up as the hook; when it's under half the model hook's length, the hook before it is checked instead.
+- Lookalikes from the other script (e.g. う/ラ) need a clearer match to reject a drawing (70% of its score, instead of 85% within the same script).
 - Rigorous's 0.075 / 0.16 is a stopgap: it lets other neat styles through (flatter あ, inward-leaning い, longer お). Once a second handwriting set exists (font-based forms), those styles can match their own form and rigorous can tighten again.
 - へ/ヘ: never treated as lookalikes of each other. Otherwise the general levels decide: lenient accepts either shape for either, rigorous wants the peak to match.
 
@@ -116,6 +120,14 @@ Customisation (colours, grid type dots/lines and their settings, pen thickness, 
 - Could also give the answer animation a handwriting style.
 - After the core checker and the game loop.
 
+## Planned: katakana "straight stays straight"
+- Katakana strokes that are straight in the model should stay straight (e.g. a curved ク should be caught). To be added when katakana testing starts.
+
+## Planned: accuracy score
+- A separate score, apart from pass/fail: how much of the model the drawing covers, plus how much ink falls inside the model (at a set thickness), calibrated per kana.
+- After the checker, before minigames.
+
 ## Testing
-- Self-tests and recorded drawings on `tests/index.html`.
+- Self-tests and recorded drawings on `tests/index.html` (feedback saved in the browser, downloaded as `tests/feedback.json`; "Remove all" clears what's in the browser, the file is deleted by hand).
+- Every checker change is checked against all recorded feedback and against generated natural variations (flicks, ticks, slight straightening, wobble), so nothing that passed before is newly rejected.
 - Real handwriting is tested as kana (and later kanji) are learned; anything unfairly rejected or wrongly accepted gets fixed case by case.

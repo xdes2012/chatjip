@@ -66,6 +66,7 @@
   <p>
     <span id="fb-count"></span>
     <button id="download" type="button">Download feedback.json</button>
+    <button id="remove-all" type="button">Remove all</button>
   </p>
   <ul id="fb-list"></ul>
 
@@ -272,6 +273,18 @@
         ul.appendChild(li);
       }
     }
+
+    // Clears the feedback kept in this browser. feedback.json can't be deleted
+    // from a web page, so that has to be done by hand.
+    document.getElementById('remove-all').addEventListener('click', () => {
+      if (!localFeedback.length && !fileFeedback.length) return;
+      const fileNote = fileFeedback.length
+        ? `\n\nThe ${fileFeedback.length} in tests/feedback.json stay until you delete that file yourself.` : '';
+      if (!confirm(`Remove all ${localFeedback.length} feedback item${localFeedback.length === 1 ? '' : 's'} saved in this browser?${fileNote}`)) return;
+      localFeedback = [];
+      store.set(FB_KEY, localFeedback);
+      showFeedback();
+    });
 
     document.getElementById('download').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify(allFeedback())], { type: 'application/json' });
