@@ -340,6 +340,25 @@
       return [[a[0] - (dx * c - dy * s) / l * L, a[1] - (dx * s + dy * c) / l * L], ...st];
     }
 
+    // Stops a stroke after `share` of its length
+    function stopAt(st, share) {
+      const target = lenOf(st) * share;
+      let acc = 0;
+      for (let i = 1; i < st.length; i++) {
+        acc += Math.hypot(st[i][0] - st[i - 1][0], st[i][1] - st[i - 1][1]);
+        if (acc >= target) return st.slice(0, i + 1);
+      }
+      return st;
+    }
+
+    // Turns a stroke's hook round to point the opposite way
+    function reverseHook(st) {
+      const h = testing.findHook(st.map(toXY), testing.HOOK_TURN_MODEL);
+      if (h < 0) return st;
+      const c = st[h];
+      return [...st.slice(0, h + 1), ...st.slice(h + 1).map(p => [2 * c[0] - p[0], 2 * c[1] - p[1]])];
+    }
+
     // Cuts a stroke off where its hook starts (using the checker's own hook finder)
     function cutHook(st) {
       const h = testing.findHook(st.map(toXY), testing.HOOK_TURN_MODEL);
@@ -480,6 +499,30 @@
         if (check(s, k, all, loose).status !== 'pass') curveCaught++;
       }
 
+      // 9. Hooks drawn the wrong way round are rejected in strict mode (every level)
+      let revTotal = 0, revOk = 0, revLoose = 0, revLooseTotal = 0;
+      for (const k of all) {
+        const f = k.forms[0];
+        if (!f.hooks.some(h => h)) continue;
+        const s = f.raw.map((st, i) => (f.hooks[i] ? reverseHook(st) : st));
+        revTotal++;
+        if (check(s, k, all, strict).status !== 'pass') revOk++;
+        else fails.push(`${k.char} with its hook reversed passed in strict mode`);
+        // strict off: lenient lets it through; fair/rigorous reject it (unless the hook is a tiny flick)
+        revLooseTotal++;
+        const passed = check(s, k, all, loose).status === 'pass';
+        if (neatness === 'lenient' ? passed : !passed) revLoose++;
+      }
+
+      // 10. (Information) the longest stroke stopped at 60% of its length: rejected
+      let shortTotal = 0, shortCaught = 0;
+      for (const k of all) {
+        const st = raw[k.char];
+        const li = st.reduce((b, x, i) => (lenOf(x) > lenOf(st[b]) ? i : b), 0);
+        shortTotal++;
+        if (check(st.map((x, i) => (i === li ? stopAt(x, 0.6) : x)), k, all, loose).status !== 'pass') shortCaught++;
+      }
+
       const line = (label, ok, total) =>
         `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
       html.push('<ul>',
@@ -490,7 +533,10 @@
         line('Variant forms: pass with strict off, rejected with strict on', variantOk, variantTotal),
         line('Dropped hooks: pass with strict off, rejected with strict on', hookOk, hookTotal),
         line(`Natural variations pass (pen flicks and ticks${neatness !== 'rigorous' ? ', slight curves drawn straight' : ''}, も cases)`, natOk, natTotal),
+        line('Hooks drawn the wrong way: rejected in strict mode', revOk, revTotal),
+        `<li>Information: hooks drawn the wrong way with strict off, ${neatness === 'lenient' ? 'passed' : 'rejected'} as expected: ${revLoose} / ${revLooseTotal} (tiny hooks aren't direction-checked)</li>`,
         `<li>Information: kana with a clearly curved stroke drawn straight, rejected: ${curveCaught} / ${curveTotal}</li>`,
+        `<li>Information: kana with their longest stroke stopped at 60%, rejected: ${shortCaught} / ${shortTotal}</li>`,
         '</ul>');
 
       if (Object.keys(wobbleFails).length) {

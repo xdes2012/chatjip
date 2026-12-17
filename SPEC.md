@@ -24,17 +24,21 @@ Neatness profiles (in `kana/js/checker.js`):
 
 | | Lenient | Fair | Rigorous |
 |---|---|---|---|
-| Average / worst stroke | 0.16 / 0.34 | 0.11 / 0.24 | 0.06 / 0.13 |
+| Average / worst stroke | 0.16 / 0.34 | 0.11 / 0.24 | 0.075 / 0.16 (stopgap, see below) |
 | Width/height stretch | 2× | 1.5× | 1.2× |
 | Elastic slide (of 20 points) | 4 | 3 | 2 |
 | Stroke length balance | off | ±50% | ±30% |
+| Stroke ends (start and finish near the model's) | within 0.28 | within 0.25 | within 0.25 |
+| Hook direction (either side of the model's) | not checked (strict: 90°) | 60° | 45° |
 | Curves stay curves (model stroke clearly curved) | off | bow ≥ 40% of model's | bow ≥ 60% |
-| No sharp corners on smooth strokes | off | sharpest turn < 80° | < 60° |
+| Not squarish (section by section: no corner much sharper than the model's at that point) | off | at most 40° sharper, and corners under 80° allowed | at most 25° sharper, corners under 70° allowed |
 | Corners stay corners (model turns > 70°) | off | off | turn ≥ 45° |
 
 - At every level: stroke order and direction enforced, the lookalike check, and the swapped-similar-strokes order check.
 - The shape check only looks at the middle of each stroke (the ends are left out, more on short strokes), so pen flicks when landing or lifting off don't count. It skips short strokes (dots, ticks), leaves out hooks, and only asks clearly curved strokes (bow over 0.2) to stay curved, so slightly bowed lines may be drawn straight.
 - Rule: the shape check must never reject natural variations that passed before it existed (checked by the "natural variations" self-test).
+- Squarishness skips the first and last 20% of a stroke and strokes shorter than half the character. Hook direction isn't checked on tiny flicks (with strict off).
+- Rigorous's 0.075 / 0.16 is a stopgap: it lets other neat styles through (flatter あ, inward-leaning い, longer お). Once a second handwriting set exists (font-based forms), those styles can match their own form and rigorous can tighten again.
 - へ/ヘ: never treated as lookalikes of each other. Otherwise the general levels decide: lenient accepts either shape for either, rigorous wants the peak to match.
 
 Customisation (colours, grid type dots/lines and their settings, pen thickness, pencil/pen style) comes in its own settings step after the game loop. Pencil = even line; pen = width varies with speed (plus real pressure where the device has it).
@@ -44,7 +48,7 @@ Customisation (colours, grid type dots/lines and their settings, pen thickness, 
 - Size and position on the pad don't matter (the drawing is normalised to the kana's box).
 - A drawing is rejected if **another kana with the same stroke count is a clearly better match**.
 - **One textbook model per kana (KanjiVG)**, plus rule-built variant forms with strict mode off. On a pass, the closest form is shown.
-- **Hooked strokes** (textbook hane): い1, か1, き3, け1, こ1, さ2, せ2, た3, な3, に1, は1, ほ1, り1, オ2, カ1, ホ2. More can be added case by case.
+- **Hooked strokes** (textbook hane): い1, う1, え1, か1, き3, け1, こ1, さ2, せ2, た3, な3, に1, は1, ほ1, り1, オ2, カ1, ホ2. More can be added case by case.
 
 ### Accepted only with strict mode off
 - **Alternative stroke orders:**
@@ -55,7 +59,7 @@ Customisation (colours, grid type dots/lines and their settings, pen thickness, 
   - オ, ホ: vertical before horizontal
   - ヲ: フ-shape (top + sweep as one stroke) → middle horizontal; or top → sweep → middle
 - **Joined / split strokes:** き (3+4 joined), さ (2+3), り (1+2), ふ (1+2), そ (split into 2).
-- **Dropped hooks:** any hook may be dropped.
+- **Dropped hooks:** any hook may be dropped. A hook drawn the wrong way is still rejected on fair and rigorous.
 - **Style forms** (case by case, as they come up): e.g. a leaned or straighter stroke, built from the textbook form with a rule.
 
 ### Strict mode
