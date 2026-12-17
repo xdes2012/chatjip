@@ -33,7 +33,8 @@ Neatness profiles (in `kana/js/checker.js`):
 | Corners stay corners (model turns > 70°) | off | off | turn ≥ 45° |
 
 - At every level: stroke order and direction enforced, the lookalike check, and the swapped-similar-strokes order check.
-- The shape check leaves out a stroke's hook. If no clear hook is drawn, sharp turns in its last 20% are ignored.
+- The shape check only looks at the middle of each stroke (the ends are left out, more on short strokes), so pen flicks when landing or lifting off don't count. It skips short strokes (dots, ticks), leaves out hooks, and only asks clearly curved strokes (bow over 0.2) to stay curved, so slightly bowed lines may be drawn straight.
+- Rule: the shape check must never reject natural variations that passed before it existed (checked by the "natural variations" self-test).
 - へ/ヘ: never treated as lookalikes of each other. Otherwise the general levels decide: lenient accepts either shape for either, rigorous wants the peak to match.
 
 Customisation (colours, grid type dots/lines and their settings, pen thickness, pencil/pen style) comes in its own settings step after the game loop. Pencil = even line; pen = width varies with speed (plus real pressure where the device has it).

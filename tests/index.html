@@ -266,6 +266,41 @@
       });
     }
 
+    // ---- Helpers for making natural variations (on the 109 x 109 KanjiVG grid) ----
+    const lenOf = st => st.slice(1).reduce((L, p, i) => L + Math.hypot(p[0] - st[i][0], p[1] - st[i][1]), 0);
+    // How far a stroke bows from the line between its ends, relative to that line
+    function bowOf(st) {
+      const a = st[0], b = st.at(-1), cx = b[0] - a[0], cy = b[1] - a[1], c = Math.hypot(cx, cy);
+      if (c < 5) return 1;
+      return Math.max(...st.map(p => Math.abs((p[0] - a[0]) * cy - (p[1] - a[1]) * cx) / c)) / c;
+    }
+    // Total turning along a stroke in degrees (loops turn a lot)
+    function totalTurn(st) {
+      let t = 0;
+      for (let i = 2; i < st.length; i++) {
+        const a = [st[i - 1][0] - st[i - 2][0], st[i - 1][1] - st[i - 2][1]], b = [st[i][0] - st[i - 1][0], st[i][1] - st[i - 1][1]];
+        const la = Math.hypot(...a), lb = Math.hypot(...b);
+        if (la && lb) t += Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (la * lb)))) * 180 / Math.PI;
+      }
+      return t;
+    }
+    const straighten = st => st.map((_, i) => [
+      st[0][0] + (st.at(-1)[0] - st[0][0]) * i / (st.length - 1),
+      st[0][1] + (st.at(-1)[1] - st[0][1]) * i / (st.length - 1),
+    ]);
+    // A short flick (2–4 units) at a sharp angle where the pen lifts off
+    function flickEnd(st, rand) {
+      const a = st.at(-2), b = st.at(-1), dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+      const ang = (rand() < 0.5 ? 1 : -1) * (1.6 + rand() * 0.8), c = Math.cos(ang), s = Math.sin(ang), L = 2 + rand() * 2;
+      return [...st, [b[0] + (dx * c - dy * s) / l * L, b[1] + (dx * s + dy * c) / l * L]];
+    }
+    // A short tick where the pen lands
+    function tickStart(st, rand) {
+      const a = st[0], b = st[1], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
+      const ang = (rand() < 0.5 ? 1 : -1) * (1.4 + rand() * 0.6), c = Math.cos(ang), s = Math.sin(ang), L = 2 + rand() * 2;
+      return [[a[0] - (dx * c - dy * s) / l * L, a[1] - (dx * s + dy * c) / l * L], ...st];
+    }
+
     // Cuts a stroke off where its hook starts: the sharpest turn in its last 40%
     function cutHook(st) {
       let len = 0;
@@ -382,6 +417,48 @@
         else fails.push(`${k.char} without hooks passed with strict on`);
       }
 
+      // 7. Natural variations still pass (strict off):
+      //    a little flick where the pen lifts off, a tick where it lands,
+      //    and (lenient/fair) slightly bowed strokes drawn dead straight
+      const rand2 = seededRandom(7);
+      let natTotal = 0, natOk = 0;
+      const natural = [
+        ['end flick', s => s.map(st => (lenOf(st) > 12 ? flickEnd(st, rand2) : st))],
+        ['start tick', s => s.map(st => (lenOf(st) > 12 ? tickStart(st, rand2) : st))],
+      ];
+      if (neatness !== 'rigorous') {
+        natural.push(['slight curve drawn straight', s => s.map(st =>
+          (lenOf(st) > 12 && bowOf(st) < 0.15 && totalTurn(st) < 120 ? straighten(st) : st))]);
+      }
+      for (const k of all) {
+        for (const [name, fn] of natural) {
+          natTotal++;
+          const r = check(fn(raw[k.char]), k, all, loose);
+          if (r.status === 'pass') natOk++;
+          else fails.push(`${k.char} with ${name} gave "${r.status}"`);
+        }
+      }
+      // Known cases: も with a flick on a horizontal, and with dead-straight horizontals
+      const mo = raw['も'];
+      for (const [name, s] of [
+        ['も, flick at the end of stroke 2', [mo[0], [...mo[1], [mo[1].at(-1)[0] - 3, mo[1].at(-1)[1] + 4]], mo[2]]],
+        ['も, straight horizontals', [mo[0], straighten(mo[1]), straighten(mo[2])]],
+      ]) {
+        natTotal++;
+        const r = check(s, byChar['も'], all, loose);
+        if (r.status === 'pass') natOk++;
+        else fails.push(`${name} gave "${r.status}"`);
+      }
+
+      // 8. (Information) clearly curved strokes drawn straight: how many are caught
+      let curveTotal = 0, curveCaught = 0;
+      for (const k of all) {
+        const s = raw[k.char].map(st => (lenOf(st) > 30 && bowOf(st) > 0.25 && bowOf(st) < 0.9 ? straighten(st) : st));
+        if (s.every((st, i) => st === raw[k.char][i])) continue;
+        curveTotal++;
+        if (check(s, k, all, loose).status !== 'pass') curveCaught++;
+      }
+
       const line = (label, ok, total) =>
         `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
       html.push('<ul>',
@@ -391,6 +468,8 @@
         line('Swapped/reversed strokes caught as wrong', wrongOk, wrongTotal),
         line('Variant forms: pass with strict off, rejected with strict on', variantOk, variantTotal),
         line('Dropped hooks: pass with strict off, rejected with strict on', hookOk, hookTotal),
+        line(`Natural variations pass (pen flicks and ticks${neatness !== 'rigorous' ? ', slight curves drawn straight' : ''}, も cases)`, natOk, natTotal),
+        `<li>Information: kana with a clearly curved stroke drawn straight, rejected: ${curveCaught} / ${curveTotal}</li>`,
         '</ul>');
 
       if (Object.keys(wobbleFails).length) {

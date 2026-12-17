@@ -46,9 +46,11 @@ export const NEATNESS = {
               shape: { bow: 0.6, turn: 60, corner: 45 } },
 };
 
-const CURVED = 0.12;            // a model stroke bowing more than this counts as clearly curved
+const CURVED = 0.2;             // a model stroke bowing more than this counts as clearly curved
 const SMOOTH = 45;              // a model stroke turning less than this (degrees) counts as smooth
 const CORNER = 70;              // a model stroke turning more than this (degrees) has a sharp corner
+const SHAPE_MIN_LEN = 0.35;     // shorter strokes (dots, ticks) skip the shape check
+const CORNER_MIN_LEN = 0.5;     // ...and strokes shorter than this skip the corner rule
 const RIVAL_MARGIN = 0.85;      // another kana must score below 85% of the target's score to reject it
 const ORDER_MARGIN = 0.6;       // a reordering must score below 60% of the drawn order to count as an order mistake
 
@@ -162,23 +164,6 @@ function smooth(r, passes = 2) {
   return r;
 }
 
-// Sharpest turn between `from` and `to` (shares of the stroke), measured on
-// DENSE re-spaced, smoothed points. Returns the angle in degrees and the point index.
-function sharpestTurn(s, from = 0, to = 1, k = 3) {
-  const r = smooth(resample(s, DENSE));
-  let best = { turn: 0, at: Math.floor((DENSE - 1) * to) };
-  const start = Math.max(k, Math.floor((DENSE - 1) * from));
-  const end = Math.min(DENSE - 1 - k, Math.ceil((DENSE - 1) * to));
-  for (let i = start; i <= end; i++) {
-    const t = angle({ x: r[i].x - r[i - k].x, y: r[i].y - r[i - k].y },
-                    { x: r[i + k].x - r[i].x, y: r[i + k].y - r[i].y });
-    if (t > best.turn) best = { turn: t, at: i };
-  }
-  // Map the index back to the stroke's own points
-  best.at = Math.round(best.at / (DENSE - 1) * (s.length - 1));
-  return best;
-}
-
 // Index of the first turn sharper than `minTurn` degrees (k-point window)
 function firstCorner(s, minTurn, k = 2) {
   const r = resample(s, DENSE);
@@ -260,14 +245,10 @@ function prepare(strokes, stretch, hooks = null) {
     // corner itself doesn't count as part of the stroke's shape)
     const body = h >= 0 ? s.slice(0, Math.max(2, h + 1 - Math.round(s.length * 0.05))) : s;
     if (h >= 0 && hooks) { st.hookless = resample(body); st.hooklessLen = strokeLength(body); }
-    // Shape measurements, of the whole stroke and of the stroke without its hook.
-    // Hooks are left out of the shape check only where the model has one.
-    st.full = { bow: bow(s), turn: sharpestTurn(s, 0, 1).turn };
-    st.body = h >= 0 ? { bow: bow(body), turn: sharpestTurn(body, 0, 1).turn } : st.full;
-    if (!hooks) {   // drawings: also the first 80%, for strokes whose hook is too small to detect
-      const head = resample(s, DENSE).slice(0, Math.round(DENSE * 0.8));
-      st.head = { bow: bow(head), turn: sharpestTurn(head, 0, 1).turn };
-    }
+    // For the shape check: smoothed points, and where the hook starts (share of the stroke)
+    st.dense = smooth(resample(s, DENSE));
+    st.hookAt = h >= 0 ? h / (s.length - 1) : null;
+      if (hooks) st.shape = shapeOf(st.dense, edge(len), st.hookAt !== null ? st.hookAt - 0.05 : 1 - edge(len));
     return st;
   });
   const total = out.reduce((sum, s) => sum + s.len, 0) || 1;
@@ -281,17 +262,38 @@ function modelStrokes(form, stretch) {
   return form.cache[stretch];
 }
 
+// How much of each end of a stroke the shape check leaves out: 10%, or more on
+// short strokes, where a landing or lift-off flick is a bigger share
+const edge = len => Math.min(0.25, Math.max(0.1, 0.06 / len));
+
+// Bow and sharpest turn of the part of a stroke between `from` and `to`
+// (shares of its length). Measured on the middle part only, so the little
+// flicks a pen makes when landing or lifting off don't count.
+function shapeOf(dense, from, to) {
+  const n = dense.length - 1;
+  const part = dense.slice(Math.round(n * from), Math.max(Math.round(n * from) + 2, Math.round(n * to) + 1));
+  const k = 3;
+  let turn = 0;
+  for (let i = k; i < part.length - k; i++) {
+    turn = Math.max(turn, angle({ x: part[i].x - part[i - k].x, y: part[i].y - part[i - k].y },
+                                { x: part[i + k].x - part[i].x, y: part[i + k].y - part[i].y }));
+  }
+  return { bow: bow(part), turn };
+}
+
 // Does a drawn stroke have the same shape character as the model stroke?
 function shapeOk(d, m, shape) {
-  if (!shape || !m.full || !d.full) return true;
-  const ms = m.body;                                  // model without its hook (if it has one)
-  // Drawing: leave out a hook only where the model has one (if no clear hook
-  // was found, sharp turns in the last 20% are ignored, in case of a small or
-  // half-dropped hook)
-  const ds = !m.hookless ? d.full : d.hook ? d.body : { bow: d.full.bow, turn: d.head.turn };
+  if (!shape || !m.shape || !d.dense || m.len < SHAPE_MIN_LEN) return true;
+  const ms = m.shape;
+  // Drawing: where the model has a hook, stop before the hook (whichever comes
+  // first: the drawn hook, if one was found, or where the model's hook starts)
+  const e = edge(m.len);
+  const end = m.hookAt === null ? 1 - e : Math.min(m.hookAt, d.hookAt ?? 1) - 0.05;
+  const ds = shapeOf(d.dense, e, end);
   if (ms.bow > CURVED && ds.bow < shape.bow * ms.bow) return false;      // curve drawn too straight
   if (ms.turn < SMOOTH && ds.turn > shape.turn) return false;            // corner on a smooth stroke
-  if (shape.corner !== null && ms.turn > CORNER && ds.turn < shape.corner) return false;   // corner rounded off
+  if (shape.corner !== null && m.len >= CORNER_MIN_LEN &&
+      ms.turn > CORNER && ds.turn < shape.corner) return false;           // corner rounded off
   return true;
 }
 
@@ -360,6 +362,7 @@ function bestAnyOrder(drawn, model, profile, strict) {
     for (let d = 0; d < n; d++) { total += gaps[d][perm[d]].g; worst = Math.max(worst, gaps[d][perm[d]].g); }
     if (!best || total / n < best.mean) best = { mean: total / n, worst, perm };
   }
+  const reversed = best.perm.map((m, d) => gaps[d][m].reversed);
   const mistakes = [];
   best.perm.forEach((m, d) => {
     if (m !== d) mistakes.push({ stroke: d + 1, type: 'order', shouldBe: m + 1 });
@@ -369,7 +372,7 @@ function bestAnyOrder(drawn, model, profile, strict) {
   best.perm.forEach((m, d) => {
     if (m !== d && gaps[d][m].reversed) mistakes.push({ stroke: d + 1, type: 'direction' });
   });
-  return { mean: best.mean, worst: best.worst, mistakes };
+  return { mean: best.mean, worst: best.worst, mistakes, perm: best.perm, reversed };
 }
 
 // ---------- Public ----------
@@ -418,6 +421,20 @@ export function check(drawnStrokes, target, all, options = {}) {
   const drawn = prepare(drawnStrokes, profile.stretch);
   const model = f => modelStrokes(f, profile.stretch);
 
+  // Matches the drawing to a form in any order and direction, then applies the
+  // same length, shape and hook checks as a normal check, so neatness problems
+  // never show up as a false "wrong order".
+  const anyOrder = f => {
+    const r = bestAnyOrder(drawn, model(f), profile, strict);
+    const reordered = [];
+    r.perm.forEach((m, d) => {
+      const pts = drawnStrokes[d].map(toXY);
+      reordered[m] = r.reversed[d] ? [...pts].reverse() : pts;
+    });
+    const c = compareInOrder(prepare(reordered, profile.stretch), model(f), profile, strict);
+    return { ...r, lengthOk: c.lengthOk, hooksOk: c.hooksOk, shapesOk: c.shapesOk };
+  };
+
   // Best in-order average of every other kana with this stroke count (lookalikes)
   let rival = Infinity;
   for (const k of all) {
@@ -440,8 +457,8 @@ export function check(drawnStrokes, target, all, options = {}) {
   // so a pass is still an order mistake if a reordering fits clearly better
   if (bestPass) {
     const f = forms.find(f => f.name === bestPass.form);
-    const r = bestAnyOrder(drawn, model(f), profile, strict);
-    if (r.mistakes.length > 0 && r.mean < bestPass.score * ORDER_MARGIN) {
+    const r = anyOrder(f);
+    if (r.mistakes.length > 0 && r.mean < bestPass.score * ORDER_MARGIN && fits(r, profile)) {
       return { status: 'wrong', form: f.name, mistakes: r.mistakes, score: r.mean };
     }
     return bestPass;
@@ -454,7 +471,7 @@ export function check(drawnStrokes, target, all, options = {}) {
   let bestWrong = null;
   const textbook = forms.filter(f => f.name === 'textbook');
   for (const f of textbook.length ? textbook : forms) {
-    const r = bestAnyOrder(drawn, model(f), profile, strict);
+    const r = anyOrder(f);
     if (fits(r, profile) && beatsRivals(r.mean) && r.mistakes.length > 0) {
       if (!bestWrong || r.mean < bestWrong.score) {
         bestWrong = { status: 'wrong', form: f.name, mistakes: r.mistakes, score: r.mean };
