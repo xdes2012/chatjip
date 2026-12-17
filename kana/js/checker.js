@@ -24,8 +24,10 @@
 // rule-built variant forms (joined/split strokes, alternative orders) and
 // hookless versions of hooked strokes. Strict mode: textbook only, hooks required.
 
-const POINTS = 20;              // points per stroke after re-spacing
-const DENSE = 40;               // points per stroke for hook and shape measurements
+import { toXY, normalise, strokeLength, resample, smooth, turnAt, bow, dtw } from './geometry.js';
+
+// ======================= Tuning =======================
+// Every adjustable number lives here.
 
 // Neatness profiles. Lenient matches the old Claude trainer; fair (the default)
 // and rigorous were tuned by hand-testing.
@@ -46,15 +48,37 @@ export const NEATNESS = {
               shape: { bow: 0.6, turn: 60, corner: 45 } },
 };
 
+// Matching
+const POINTS = 20;              // points per stroke after re-spacing (for distances)
+const SHORT_STROKE = 0.12;      // strokes shorter than this (dots) skip the direction, hook and shape checks
+const RIVAL_MARGIN = 0.85;      // another kana must score below 85% of the target's score to reject it
+const ORDER_MARGIN = 0.6;       // a reordering must score below 60% of the drawn order to count as an order mistake
+
+// Hooks (hane)
+const DENSE = 40;               // points per stroke for hook and shape measurements
+const HOOK_FROM = 0.6;          // a hook's corner is looked for in the last 40% of a stroke
+const HOOK_TURN_MODEL = 40;     // corner sharpness (degrees) that counts as the model's hook
+const HOOK_TURN_DRAWN = 45;     // ...and as a hook in a drawing (a bit stricter, to ignore wobble)
+const HOOK_TAIL_MIN = 0.06;     // a hook's tail is 6–35% of the stroke
+const HOOK_TAIL_MAX = 0.35;
+const HOOK_CUT = 0.05;          // the hookless stroke stops this share before the hook's corner
+
+// Shape check
+const SMOOTH_PASSES = 2;        // smoothing before measuring turns, so wobble isn't a corner
+const TURN_WINDOW = 3;          // turns are measured over this many points either side (of 40)
 const CURVED = 0.2;             // a model stroke bowing more than this counts as clearly curved
 const SMOOTH = 45;              // a model stroke turning less than this (degrees) counts as smooth
 const CORNER = 70;              // a model stroke turning more than this (degrees) has a sharp corner
 const SHAPE_MIN_LEN = 0.35;     // shorter strokes (dots, ticks) skip the shape check
 const CORNER_MIN_LEN = 0.5;     // ...and strokes shorter than this skip the corner rule
-const RIVAL_MARGIN = 0.85;      // another kana must score below 85% of the target's score to reject it
-const ORDER_MARGIN = 0.6;       // a reordering must score below 60% of the drawn order to count as an order mistake
+// Each end of a stroke left out of the shape check (pen landing / lift-off flicks):
+// 10%, more on short strokes where a flick is a bigger share, at most 25%
+const edge = len => Math.min(0.25, Math.max(0.1, 0.06 / len));
 
-const SHORT_STROKE = 0.12;      // strokes shorter than this (dots) skip the direction check
+// Variants
+const SPLIT_TURN = 60;          // そ's split point: its first corner sharper than this (degrees)
+
+// ======================= Kana data rules =======================
 
 // Kana treated as the same drawing (see SPEC: へ/ヘ)
 const EQUIVALENT = { 'へ': 'ヘ', 'ヘ': 'へ' };
@@ -72,7 +96,7 @@ const HOOKED = {
 const join = (s, i) => [...s.slice(0, i), { pts: [...s[i].pts, ...s[i + 1].pts], hook: s[i + 1].hook }, ...s.slice(i + 2)];
 const order = (s, ...o) => o.map(n => s[n - 1]);
 const splitAtCorner = (s, i) => {
-  const k = firstCorner(s[i].pts.map(toXY), 60);          // the stroke's first sharp corner
+  const k = firstCorner(s[i].pts.map(toXY), SPLIT_TURN);
   return [...s.slice(0, i), { pts: s[i].pts.slice(0, k + 1), hook: false }, { pts: s[i].pts.slice(k), hook: s[i].hook }, ...s.slice(i + 1)];
 };
 const VARIANTS = {
@@ -91,91 +115,17 @@ const VARIANTS = {
          ['order', s => order(s, 1, 3, 2)]],
 };
 
-// ---------- Geometry helpers ----------
-
-// Accepts points as {x, y} (from the pad) or [x, y] (from kana.json)
-function toXY(p) {
-  return Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y };
-}
-
-// Moves and scales all strokes into a 1 x 1 box, centred.
-// Width and height scale separately, but never more than `stretch` times apart.
-function normalise(strokes, stretch) {
-  const pts = strokes.map(s => s.map(toXY));
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const s of pts) for (const p of s) {
-    if (p.x < minX) minX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y > maxY) maxY = p.y;
-  }
-  const size = Math.max(maxX - minX, maxY - minY) || 1;
-  const sx = Math.max(maxX - minX, size / stretch);
-  const sy = Math.max(maxY - minY, size / stretch);
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  return pts.map(s => s.map(p => ({ x: (p.x - cx) / sx, y: (p.y - cy) / sy })));
-}
-
-function strokeLength(s) {
-  let len = 0;
-  for (let i = 1; i < s.length; i++) len += Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
-  return len;
-}
-
-// Re-spaces a stroke to exactly `n` evenly spaced points
-function resample(s, n = POINTS) {
-  const total = strokeLength(s);
-  if (s.length < 2 || total === 0) return Array.from({ length: n }, () => ({ ...s[0] }));
-  const step = total / (n - 1);
-  const out = [{ ...s[0] }];
-  let need = step;          // distance until the next point
-  for (let i = 1; i < s.length && out.length < n - 1; i++) {
-    let a = s[i - 1];
-    const b = s[i];
-    let seg = Math.hypot(b.x - a.x, b.y - a.y);
-    while (seg >= need && out.length < n - 1) {
-      const t = need / seg;
-      a = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-      out.push(a);
-      seg -= need;
-      need = step;
-    }
-    need -= seg;
-  }
-  out.push({ ...s[s.length - 1] });
-  return out;
-}
-
-const angle = (a, b) => {
-  const la = Math.hypot(a.x, a.y), lb = Math.hypot(b.x, b.y);
-  if (!la || !lb) return 0;
-  return Math.acos(Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y) / (la * lb)))) * 180 / Math.PI;
-};
-
-// Lightly smooths a stroke (moving average) so hand wobble doesn't count as corners
-function smooth(r, passes = 2) {
-  for (let p = 0; p < passes; p++) {
-    r = r.map((q, i) => (i === 0 || i === r.length - 1) ? q : {
-      x: (r[i - 1].x + q.x + r[i + 1].x) / 3,
-      y: (r[i - 1].y + q.y + r[i + 1].y) / 3,
-    });
-  }
-  return r;
-}
-
-// Index of the first turn sharper than `minTurn` degrees (k-point window)
-function firstCorner(s, minTurn, k = 2) {
+// Index of a stroke's first turn sharper than `minTurn` degrees (moving on to
+// the sharpest point of that corner), or its middle if there's none
+function firstCorner(s, minTurn) {
+  const k = 2;
   const r = resample(s, DENSE);
   for (let i = k; i < DENSE - k; i++) {
-    const t = angle({ x: r[i].x - r[i - k].x, y: r[i].y - r[i - k].y },
-                    { x: r[i + k].x - r[i].x, y: r[i + k].y - r[i].y });
+    const t = turnAt(r, i, k);
     if (t > minTurn) {
-      // walk on to the sharpest point of this corner
       let best = i, bestT = t;
       for (let j = i + 1; j < Math.min(DENSE - k, i + 4); j++) {
-        const tj = angle({ x: r[j].x - r[j - k].x, y: r[j].y - r[j - k].y },
-                         { x: r[j + k].x - r[j].x, y: r[j + k].y - r[j].y });
+        const tj = turnAt(r, j, k);
         if (tj > bestT) { best = j; bestT = tj; }
       }
       return Math.round(best / (DENSE - 1) * (s.length - 1));
@@ -184,75 +134,99 @@ function firstCorner(s, minTurn, k = 2) {
   return Math.floor(s.length / 2);
 }
 
-// Finds a hook: a sharp turn in the last 40% of a stroke with a short tail.
-// Returns the index where the hook starts, or -1.
+// ======================= Hooks =======================
+// Everything about hooks is in this section.
+
+// Finds a hook: a sharp turn in the last part of a stroke, followed by a short
+// tail. Returns the index (in the stroke's own points) where it starts, or -1.
 function findHook(s, minTurn) {
+  const k = 2;
   const r = resample(s, DENSE);
   let best = { turn: 0, at: -1 };
-  for (let i = Math.floor(DENSE * 0.6); i < DENSE - 2; i++) {
-    const t = angle({ x: r[i].x - r[i - 2].x, y: r[i].y - r[i - 2].y },
-                    { x: r[i + 2].x - r[i].x, y: r[i + 2].y - r[i].y });
+  for (let i = Math.floor(DENSE * HOOK_FROM); i < DENSE - k; i++) {
+    const t = turnAt(r, i, k);
     if (t > best.turn) best = { turn: t, at: i };
   }
   const tail = (DENSE - 1 - best.at) / (DENSE - 1);
-  if (best.turn < minTurn || tail < 0.06 || tail > 0.35) return -1;
+  if (best.turn < minTurn || tail < HOOK_TAIL_MIN || tail > HOOK_TAIL_MAX) return -1;
   return Math.round(best.at / (DENSE - 1) * (s.length - 1));
 }
 
-// How far a stroke bows away from the straight line between its ends,
-// relative to that line's length (0 = straight)
-function bow(s) {
-  const a = s[0], b = s[s.length - 1];
-  const cx = b.x - a.x, cy = b.y - a.y, c = Math.hypot(cx, cy);
-  if (c < 0.05) return 1;    // ends meet (a loop): counts as very curved
-  let m = 0;
-  for (const p of s) m = Math.max(m, Math.abs((p.x - a.x) * cy - (p.y - a.y) * cx) / c);
-  return Math.min(1, m / c);
+// Hook details for one normalised stroke.
+//   hooked: true/false for model strokes (from the HOOKED list), null for drawings
+//           (drawings are searched for a hook in every stroke)
+// Returns { at: share of the stroke where the hook starts (or null), body: the
+// stroke without its hook (or null) }
+function hookOf(s, hooked) {
+  const h = hooked === null ? findHook(s, HOOK_TURN_DRAWN) : hooked ? findHook(s, HOOK_TURN_MODEL) : -1;
+  if (h < 0) return { at: null, body: null };
+  // cut a little before the corner, so the corner itself isn't part of the body
+  const body = s.slice(0, Math.max(2, h + 1 - Math.round(s.length * HOOK_CUT)));
+  return { at: h / (s.length - 1), body };
 }
 
-// Elastic distance (DTW) between two re-spaced strokes: each point is matched
-// to a nearby point on the other stroke (within `band` places), keeping order.
-function gap(a, b, band) {
-  const n = a.length, m = b.length;
-  let prev = new Float64Array(m + 1).fill(Infinity);
-  let cur = new Float64Array(m + 1);
-  prev[0] = 0;
-  for (let i = 1; i <= n; i++) {
-    cur.fill(Infinity);
-    for (let j = Math.max(1, i - band); j <= Math.min(m, i + band); j++) {
-      const d = Math.hypot(a[i - 1].x - b[j - 1].x, a[i - 1].y - b[j - 1].y);
-      cur[j] = d + Math.min(prev[j - 1], prev[j], cur[j - 1]);
-    }
-    [prev, cur] = [cur, prev];
+// Where the shape check should stop on a drawn stroke: before the hook
+// (whichever comes first: the drawn hook, or where the model's hook starts)
+function shapeEnd(d, m) {
+  return m.hookAt === null ? 1 - edge(m.len) : Math.min(m.hookAt, d.hookAt ?? 1) - HOOK_CUT;
+}
+
+// ======================= Shape =======================
+
+// Bow and sharpest turn of the part of a stroke between `from` and `to`
+// (shares of its length)
+function shapeOf(dense, from, to) {
+  const n = dense.length - 1;
+  const part = dense.slice(Math.round(n * from), Math.max(Math.round(n * from) + 2, Math.round(n * to) + 1));
+  let turn = 0;
+  for (let i = TURN_WINDOW; i < part.length - TURN_WINDOW; i++) turn = Math.max(turn, turnAt(part, i, TURN_WINDOW));
+  return { bow: bow(part), turn };
+}
+
+// Does a drawn stroke have the same shape character as the model stroke?
+function shapeOk(d, m, shape) {
+  if (!shape || !m.shape || !d.dense || m.len < SHAPE_MIN_LEN) return true;
+  const ms = m.shape;
+  const ds = shapeOf(d.dense, edge(m.len), shapeEnd(d, m));
+  if (ms.bow > CURVED && ds.bow < shape.bow * ms.bow) return false;      // curve drawn too straight
+  if (ms.turn < SMOOTH && ds.turn > shape.turn) return false;            // corner on a smooth stroke
+  if (shape.corner !== null && m.len >= CORNER_MIN_LEN &&
+      ms.turn > CORNER && ds.turn < shape.corner) return false;           // corner rounded off
+  return true;
+}
+
+// ======================= Preparing strokes =======================
+
+// Prepares one normalised stroke: re-spaced points, length, hook and shape data.
+//   hooked: see hookOf()
+function prepareStroke(s, hooked) {
+  const len = strokeLength(s);
+  const st = { pts: resample(s, POINTS), len, hooklessLen: len };
+  if (len < SHORT_STROKE) return st;      // dots: no hook or shape checks
+  const hook = hookOf(s, hooked);
+  st.hook = hook.at !== null;
+  st.hookAt = hook.at;
+  if (hook.body && hooked !== null) {     // model strokes: a hookless version, for dropped hooks
+    st.hookless = resample(hook.body, POINTS);
+    st.hooklessLen = strokeLength(hook.body);
   }
-  return prev[m] / n;
+  st.dense = smooth(resample(s, DENSE), SMOOTH_PASSES);
+  if (hooked !== null) st.shape = shapeOf(st.dense, edge(len), hook.at !== null ? hook.at - HOOK_CUT : 1 - edge(len));
+  return st;
 }
 
-// Prepares strokes for comparison: normalised and re-spaced, plus each
-// stroke's length, share of the total length, hook and shape measurements.
-//   hooks: for model strokes, which strokes have a textbook hook (true/false per stroke)
-//          for a drawing, leave out: hooks are looked for in every stroke
+// Adds each stroke's share of the total length (in the given stroke order)
+function withShares(list) {
+  const total = list.reduce((sum, s) => sum + s.len, 0) || 1;
+  return list.map(s => ({ ...s, share: s.len / total, hooklessShare: s.hooklessLen / total }));
+}
+
+// Prepares a whole drawing or model.
+//   hooks: for model strokes, true/false per stroke; for drawings, null
 function prepare(strokes, stretch, hooks = null) {
   const norm = normalise(strokes, stretch);
-  const out = norm.map((s, i) => {
-    const len = strokeLength(s);
-    const st = { pts: resample(s), len, hooklessLen: len };
-    if (len < SHORT_STROKE) return st;     // dots: no hook or shape checks
-    // Hook: model strokes use the textbook list; drawings are searched (more loosely)
-    const h = hooks ? (hooks[i] ? findHook(s, 40) : -1) : findHook(s, 45);
-    st.hook = h >= 0;
-    // The stroke without its hook (cut a little before the corner, so the
-    // corner itself doesn't count as part of the stroke's shape)
-    const body = h >= 0 ? s.slice(0, Math.max(2, h + 1 - Math.round(s.length * 0.05))) : s;
-    if (h >= 0 && hooks) { st.hookless = resample(body); st.hooklessLen = strokeLength(body); }
-    // For the shape check: smoothed points, and where the hook starts (share of the stroke)
-    st.dense = smooth(resample(s, DENSE));
-    st.hookAt = h >= 0 ? h / (s.length - 1) : null;
-      if (hooks) st.shape = shapeOf(st.dense, edge(len), st.hookAt !== null ? st.hookAt - 0.05 : 1 - edge(len));
-    return st;
-  });
-  const total = out.reduce((sum, s) => sum + s.len, 0) || 1;
-  for (const s of out) { s.share = s.len / total; s.hooklessShare = s.hooklessLen / total; }
+  const out = withShares(norm.map((s, i) => prepareStroke(s, hooks ? hooks[i] : null)));
+  out.norm = norm;                         // kept for re-preparing in another order
   return out;
 }
 
@@ -262,42 +236,28 @@ function modelStrokes(form, stretch) {
   return form.cache[stretch];
 }
 
-// How much of each end of a stroke the shape check leaves out: 10%, or more on
-// short strokes, where a landing or lift-off flick is a bigger share
-const edge = len => Math.min(0.25, Math.max(0.1, 0.06 / len));
+// ======================= Comparison =======================
 
-// Bow and sharpest turn of the part of a stroke between `from` and `to`
-// (shares of its length). Measured on the middle part only, so the little
-// flicks a pen makes when landing or lifting off don't count.
-function shapeOf(dense, from, to) {
-  const n = dense.length - 1;
-  const part = dense.slice(Math.round(n * from), Math.max(Math.round(n * from) + 2, Math.round(n * to) + 1));
-  const k = 3;
-  let turn = 0;
-  for (let i = k; i < part.length - k; i++) {
-    turn = Math.max(turn, angle({ x: part[i].x - part[i - k].x, y: part[i].y - part[i - k].y },
-                                { x: part[i + k].x - part[i].x, y: part[i + k].y - part[i].y }));
+// Distance from a drawn stroke to a model stroke; with strict mode off, the
+// model's hookless version counts too (a dropped hook)
+function strokeGap(pts, m, profile, strict) {
+  const g = dtw(pts, m.pts, profile.band);
+  return !strict && m.hookless ? Math.min(g, dtw(pts, m.hookless, profile.band)) : g;
+}
+
+// Average stroke distance only (for the lookalike check, which needs nothing else).
+// Stops early once the average can't get below `bound` (it can only grow).
+function meanDistance(drawn, model, profile, strict, bound = Infinity) {
+  let total = 0;
+  for (let i = 0; i < model.length; i++) {
+    const fwd = strokeGap(drawn[i].pts, model[i], profile, strict);
+    total += model[i].len < SHORT_STROKE
+      ? Math.min(fwd, strokeGap([...drawn[i].pts].reverse(), model[i], profile, strict))   // dots: either direction
+      : fwd;
+    if (total / model.length >= bound) break;
   }
-  return { bow: bow(part), turn };
+  return total / model.length;
 }
-
-// Does a drawn stroke have the same shape character as the model stroke?
-function shapeOk(d, m, shape) {
-  if (!shape || !m.shape || !d.dense || m.len < SHAPE_MIN_LEN) return true;
-  const ms = m.shape;
-  // Drawing: where the model has a hook, stop before the hook (whichever comes
-  // first: the drawn hook, if one was found, or where the model's hook starts)
-  const e = edge(m.len);
-  const end = m.hookAt === null ? 1 - e : Math.min(m.hookAt, d.hookAt ?? 1) - 0.05;
-  const ds = shapeOf(d.dense, e, end);
-  if (ms.bow > CURVED && ds.bow < shape.bow * ms.bow) return false;      // curve drawn too straight
-  if (ms.turn < SMOOTH && ds.turn > shape.turn) return false;            // corner on a smooth stroke
-  if (shape.corner !== null && m.len >= CORNER_MIN_LEN &&
-      ms.turn > CORNER && ds.turn < shape.corner) return false;           // corner rounded off
-  return true;
-}
-
-// ---------- Comparison ----------
 
 // Compares drawing and model stroke by stroke, in order.
 // Returns the average and worst stroke distance, and per-stroke details.
@@ -315,21 +275,14 @@ function compareInOrder(drawn, model, profile, strict) {
     strokes.push({ fwd, rev, backwards });
     total += d;
     worst = Math.max(worst, d);
-    // Stroke length balance (dots skipped: their length varies too much)
-    //  (with strict mode off, the hookless length counts too)
+    // Stroke length balance (dots skipped: their length varies too much;
+    // with strict mode off, the hookless length counts too)
     if (profile.lengthTol !== null && !isDot && model.length > 1) {
       const off = share => Math.abs(drawn[i].share / share - 1) > profile.lengthTol;
       if (off(model[i].share) && (strict || !model[i].hookless || off(model[i].hooklessShare))) lengthOk = false;
     }
   }
   return { mean: total / model.length, worst, lengthOk, hooksOk, shapesOk, strokes };
-}
-
-// Distance from a drawn stroke to a model stroke; with strict mode off, the
-// model's hookless version counts too (a dropped hook)
-function strokeGap(pts, m, profile, strict) {
-  const g = gap(pts, m.pts, profile.band);
-  return !strict && m.hookless ? Math.min(g, gap(pts, m.hookless, profile.band)) : g;
 }
 
 const fits = (r, profile) => r.mean < profile.mean && r.worst < profile.worst &&
@@ -375,7 +328,21 @@ function bestAnyOrder(drawn, model, profile, strict) {
   return { mean: best.mean, worst: best.worst, mistakes, perm: best.perm, reversed };
 }
 
-// ---------- Public ----------
+// Matches the drawing to a form in any order and direction, then applies the
+// same length, shape and hook checks as a normal check, so neatness problems
+// never show up as a false "wrong order"
+function anyOrder(drawn, model, profile, strict) {
+  const r = bestAnyOrder(drawn, model, profile, strict);
+  // Rearrange the drawing into the matched order; reversed strokes are prepared again
+  const reordered = [];
+  r.perm.forEach((m, d) => {
+    reordered[m] = r.reversed[d] ? prepareStroke([...drawn.norm[d]].reverse(), null) : drawn[d];
+  });
+  const c = compareInOrder(withShares(reordered), model, profile, strict);
+  return { ...r, lengthOk: c.lengthOk, hooksOk: c.hooksOk, shapesOk: c.shapesOk };
+}
+
+// ======================= Public =======================
 
 // Prepares every kana once, so checks don't redo the work each stroke.
 // kanaList: the "kana" array from data/kana.json
@@ -421,30 +388,22 @@ export function check(drawnStrokes, target, all, options = {}) {
   const drawn = prepare(drawnStrokes, profile.stretch);
   const model = f => modelStrokes(f, profile.stretch);
 
-  // Matches the drawing to a form in any order and direction, then applies the
-  // same length, shape and hook checks as a normal check, so neatness problems
-  // never show up as a false "wrong order".
-  const anyOrder = f => {
-    const r = bestAnyOrder(drawn, model(f), profile, strict);
-    const reordered = [];
-    r.perm.forEach((m, d) => {
-      const pts = drawnStrokes[d].map(toXY);
-      reordered[m] = r.reversed[d] ? [...pts].reverse() : pts;
-    });
-    const c = compareInOrder(prepare(reordered, profile.stretch), model(f), profile, strict);
-    return { ...r, lengthOk: c.lengthOk, hooksOk: c.hooksOk, shapesOk: c.shapesOk };
-  };
-
-  // Best in-order average of every other kana with this stroke count (lookalikes)
-  let rival = Infinity;
-  for (const k of all) {
-    if (k.char === target.char || EQUIVALENT[target.char] === k.char) continue;
-    for (const f of k.forms) {
-      if (f.count !== count || !allowed(f)) continue;
-      rival = Math.min(rival, compareInOrder(drawn, model(f), profile, strict).mean);
+  // Best in-order average of every other kana with this stroke count (lookalikes).
+  // Only worked out if a form otherwise fits (most strokes never get that far).
+  let rival = null;
+  const beatsRivals = mean => {
+    if (rival === null) {
+      rival = Infinity;
+      for (const k of all) {
+        if (k.char === target.char || EQUIVALENT[target.char] === k.char) continue;
+        for (const f of k.forms) {
+          if (f.count !== count || !allowed(f)) continue;
+          rival = Math.min(rival, meanDistance(drawn, model(f), profile, strict, rival));
+        }
+      }
     }
-  }
-  const beatsRivals = mean => !(rival < mean * RIVAL_MARGIN);
+    return !(rival < mean * RIVAL_MARGIN);
+  };
 
   // 1. Correct order and direction
   let bestPass = null;
@@ -457,7 +416,7 @@ export function check(drawnStrokes, target, all, options = {}) {
   // so a pass is still an order mistake if a reordering fits clearly better
   if (bestPass) {
     const f = forms.find(f => f.name === bestPass.form);
-    const r = anyOrder(f);
+    const r = anyOrder(drawn, model(f), profile, strict);
     if (r.mistakes.length > 0 && r.mean < bestPass.score * ORDER_MARGIN && fits(r, profile)) {
       return { status: 'wrong', form: f.name, mistakes: r.mistakes, score: r.mean };
     }
@@ -471,7 +430,7 @@ export function check(drawnStrokes, target, all, options = {}) {
   let bestWrong = null;
   const textbook = forms.filter(f => f.name === 'textbook');
   for (const f of textbook.length ? textbook : forms) {
-    const r = anyOrder(f);
+    const r = anyOrder(drawn, model(f), profile, strict);
     if (fits(r, profile) && beatsRivals(r.mean) && r.mistakes.length > 0) {
       if (!bestWrong || r.mean < bestWrong.score) {
         bestWrong = { status: 'wrong', form: f.name, mistakes: r.mistakes, score: r.mean };
@@ -483,3 +442,6 @@ export function check(drawnStrokes, target, all, options = {}) {
   // 3. No match yet
   return { status: count < maxCount ? 'wait' : 'no-match' };
 }
+
+// Helpers for the test page (not used by the trainer)
+export const testing = { findHook, HOOK_TURN_MODEL };

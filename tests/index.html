@@ -9,8 +9,10 @@
     h2 { margin-top: 1.5rem; }
     .ok { color: #1a7f37; }
     .bad { color: #c0392b; }
-    select, button { font: inherit; }
+    select, button, input { font: inherit; }
     button { padding: 0.3rem 0.8rem; }
+    #prompt { font-size: 1.4rem; margin: 0.5rem 0; }
+    #prompt b { font-size: 2.2rem; }
     #rec-pad {
       position: relative;
       width: min(90vw, 360px);
@@ -21,25 +23,27 @@
     }
     #rec-pad canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
     #rec-result { min-height: 1.4em; font-weight: bold; }
+    #note { width: min(90vw, 360px); }
+    #saved { color: #1a7f37; min-height: 1.4em; }
+    .feedback-item button { padding: 0 0.4rem; margin-left: 0.4rem; }
   </style>
 </head>
 <body>
   <h1>Checker tests</h1>
+
+  <h2>Walkthrough</h2>
   <p>
+    Kana: <select id="kana"></select>
     Neatness:
     <select id="neatness">
       <option>lenient</option>
-      <option selected>fair</option>
+      <option>fair</option>
       <option>rigorous</option>
     </select>
     <label><input type="checkbox" id="strict"> Strict</label>
-  </p>
-
-  <h2>Record</h2>
-  <p>
-    Kana: <select id="rec-kana"></select>
     <label><input type="checkbox" id="show-model"> Show model</label>
   </p>
+  <div id="prompt"></div>
   <div id="rec-pad">
     <canvas id="rec-model"></canvas>
     <canvas id="rec-ink"></canvas>
@@ -47,61 +51,57 @@
   </div>
   <div id="rec-result"></div>
   <p>
-    <button id="save-good" type="button">Save as good (G)</button>
-    <button id="save-bad" type="button">Save as bad (B)</button>
-    <button id="rec-clear" type="button">Clear</button>
+    <button id="clear" type="button">Clear</button>
+    <button id="next" type="button">Next (Enter)</button>
   </p>
   <p>
-    <span id="rec-count"></span>
-    <button id="download" type="button">Download drawings.json</button>
+    Only if the result was wrong:<br>
+    <input id="note" type="text" placeholder="Why? (optional)"><br>
+    <button id="fb-rejected" type="button">Good drawing was rejected</button>
+    <button id="fb-passed" type="button">Bad drawing was passed</button>
   </p>
+  <div id="saved"></div>
 
-  <h2>Your drawings</h2>
-  <div id="drawings-out"></div>
+  <h2>Feedback</h2>
+  <p>
+    <span id="fb-count"></span>
+    <button id="download" type="button">Download feedback.json</button>
+  </p>
+  <ul id="fb-list"></ul>
 
   <h2>Self-test</h2>
-  <div id="out">Running…</div>
+  <p><button id="run-self-test" type="button">Run self-test (all levels)</button></p>
+  <div id="out"></div>
 
   <script type="module">
-    import { prepareKana, check, NEATNESS } from '../kana/js/checker.js';
+    import { prepareKana, check, NEATNESS, testing } from '../kana/js/checker.js';
+    import { toXY, bow } from '../kana/js/geometry.js';
     import { createPad } from '../kana/js/pad.js';
     import { getTheme } from '../kana/js/theme.js';
 
-    const neatnessSelect = document.getElementById('neatness');
     const data = await (await fetch('../data/kana.json')).json();
     const all = prepareKana(data.kana);
     const byChar = Object.fromEntries(all.map(k => [k.char, k]));
     const raw = Object.fromEntries(data.kana.map(k => [k.char, k.strokes]));
+    const LEVELS = ['lenient', 'fair', 'rigorous'];
+
+    const kanaSelect = document.getElementById('kana');
+    const neatnessSelect = document.getElementById('neatness');
     const strictBox = document.getElementById('strict');
     const opts = () => ({ neatness: neatnessSelect.value, strict: strictBox.checked });
 
-    // ---------- Saved drawings ----------
-    // Committed drawings come from drawings.json; new ones are kept in this
-    // browser until you download a fresh drawings.json and commit it.
-    const STORAGE_KEY = 'chatjip-test-drawings';
+    // Small helpers for browser storage (ignored if it's unavailable)
+    const store = {
+      get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } },
+      set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* ignore */ } },
+    };
 
-    let fileDrawings = [];
-    try {
-      const res = await fetch('drawings.json', { cache: 'no-store' });
-      if (res.ok) fileDrawings = await res.json();
-    } catch (e) { /* no file yet */ }
+    // ---------- Walkthrough: every kana at every neatness level ----------
+    // Step order: あ lenient, あ fair, あ rigorous, い lenient, ...
+    const STEP_KEY = 'chatjip-walkthrough-step';
+    const totalSteps = all.length * LEVELS.length;
+    let step = Math.min(store.get(STEP_KEY, 0), totalSteps - 1);
 
-    function loadLocal() {
-      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch (e) { return []; }
-    }
-    function saveLocal(list) {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
-    }
-
-    // Drop local drawings that are already in drawings.json (matched by id)
-    const fileIds = new Set(fileDrawings.map(d => d.id));
-    let localDrawings = loadLocal().filter(d => !fileIds.has(d.id));
-    saveLocal(localDrawings);
-
-    const allDrawings = () => [...fileDrawings, ...localDrawings];
-
-    // ---------- Record ----------
-    const kanaSelect = document.getElementById('rec-kana');
     for (const k of all) {
       const opt = document.createElement('option');
       opt.value = k.char;
@@ -109,9 +109,39 @@
       kanaSelect.appendChild(opt);
     }
 
+    function showStep() {
+      const k = all[Math.floor(step / LEVELS.length)];
+      kanaSelect.value = k.char;
+      neatnessSelect.value = LEVELS[step % LEVELS.length];
+      document.getElementById('prompt').innerHTML =
+        `<b>${k.char}</b> ${k.romaji} – ${neatnessSelect.value} <small>(step ${step + 1} / ${totalSteps})</small>`;
+      store.set(STEP_KEY, step);
+      document.getElementById('note').value = '';
+      document.getElementById('saved').textContent = '';
+      pad.clear();
+      shownForm = 'textbook';
+      drawModel();
+    }
+
+    function next() {
+      if (step < totalSteps - 1) step++;
+      showStep();
+    }
+
+    // The dropdowns jump straight to that kana / level
+    const jump = () => {
+      step = all.findIndex(k => k.char === kanaSelect.value) * LEVELS.length + LEVELS.indexOf(neatnessSelect.value);
+      showStep();
+    };
+    kanaSelect.addEventListener('change', jump);
+    neatnessSelect.addEventListener('change', jump);
+    strictBox.addEventListener('change', () => showLiveResult());
+
+    // ---------- Pad and live result ----------
     const padBox = document.getElementById('rec-pad');
     padBox.style.background = getTheme() === 'dark' ? '#1b1b1f' : '#fff';
     const resultEl = document.getElementById('rec-result');
+    let lastResult = null;
 
     function describe(r) {
       if (r.status === 'pass') return `pass – ${r.form} (score ${r.score.toFixed(3)})`;
@@ -127,10 +157,10 @@
     let shownForm = 'textbook';   // the form "Show model" draws: the one that passed, else textbook
     function showLiveResult() {
       const strokes = pad.getStrokes();
-      const r = strokes.length ? check(strokes, byChar[kanaSelect.value], all, opts()) : null;
-      resultEl.textContent = r ? describe(r) : '';
-      resultEl.className = r && r.status === 'pass' ? 'ok' : r && r.status === 'wrong' ? 'bad' : '';
-      const form = r && r.status === 'pass' ? r.form : 'textbook';
+      lastResult = strokes.length ? check(strokes, byChar[kanaSelect.value], all, opts()) : null;
+      resultEl.textContent = lastResult ? describe(lastResult) : '';
+      resultEl.className = lastResult && lastResult.status === 'pass' ? 'ok' : lastResult && lastResult.status === 'wrong' ? 'bad' : '';
+      const form = lastResult && lastResult.status === 'pass' ? lastResult.form : 'textbook';
       if (form !== shownForm) { shownForm = form; drawModel(); }
     }
 
@@ -139,9 +169,8 @@
       document.getElementById('rec-live'),
       showLiveResult,
     );
-    kanaSelect.addEventListener('change', () => { showLiveResult(); drawModel(); });
 
-    // Faint textbook model behind the pad (test page only)
+    // Faint model behind the pad
     const modelCanvas = document.getElementById('rec-model');
     const showModel = document.getElementById('show-model');
     function drawModel() {
@@ -157,7 +186,8 @@
       ctx.lineWidth = 6;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      const form = byChar[kanaSelect.value].forms.find(f => f.name === shownForm) || byChar[kanaSelect.value].forms[0];
+      const k = byChar[kanaSelect.value];
+      const form = k.forms.find(f => f.name === shownForm) || k.forms[0];
       for (const st of form.raw) {
         ctx.beginPath();
         st.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
@@ -166,78 +196,91 @@
     }
     showModel.addEventListener('change', drawModel);
     window.addEventListener('resize', drawModel);
-    drawModel();
 
-    // Points saved as [x, y, ms since the drawing started], rounded to keep the file small
-    function snapshot() {
-      const strokes = pad.getStrokes();
-      const t0 = strokes[0][0].t;
-      return strokes.map(s => s.map(p => [
-        Math.round(p.x * 10) / 10,
-        Math.round(p.y * 10) / 10,
-        Math.round(p.t - t0),
-      ]));
-    }
+    document.getElementById('clear').addEventListener('click', pad.clear);
+    document.getElementById('next').addEventListener('click', next);
 
-    function save(label) {
-      if (!pad.getStrokes().length) return;
-      localDrawings.push({ id: Date.now(), char: kanaSelect.value, label, strokes: snapshot() });
-      saveLocal(localDrawings);
-      pad.clear();
-      runDrawings();
-    }
-    document.getElementById('save-good').addEventListener('click', () => save('good'));
-    document.getElementById('save-bad').addEventListener('click', () => save('bad'));
-    document.getElementById('rec-clear').addEventListener('click', pad.clear);
-
-    // Shortcuts: G = save as good, B = save as bad (ignored while a dropdown has focus)
+    // Enter = next kana (inside the note box, Enter just leaves the box)
+    const noteBox = document.getElementById('note');
     document.addEventListener('keydown', e => {
-      if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
-      const key = e.key.toLowerCase();
-      if (key === 'g') save('good');
-      if (key === 'b') save('bad');
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (e.target === noteBox) { noteBox.blur(); return; }
+      next();
     });
 
+    // ---------- Feedback ----------
+    // Only results that were wrong get feedback. Kept in this browser until you
+    // download feedback.json and put it in tests/ (then it loads from there).
+    const FB_KEY = 'chatjip-test-feedback';
+    let fileFeedback = [];
+    try {
+      const res = await fetch('feedback.json', { cache: 'no-store' });
+      if (res.ok) fileFeedback = await res.json();
+    } catch (e) { /* no file yet */ }
+    const fileIds = new Set(fileFeedback.map(f => f.id));
+    let localFeedback = store.get(FB_KEY, []).filter(f => !fileIds.has(f.id));
+    store.set(FB_KEY, localFeedback);
+    try { localStorage.removeItem('chatjip-test-drawings'); } catch (e) { /* old format, no longer used */ }
+    const allFeedback = () => [...fileFeedback, ...localFeedback];
+
+    const LABEL = { rejected: 'Good drawing was rejected', passed: 'Bad drawing was passed' };
+
+    function saveFeedback(kind) {
+      const strokes = pad.getStrokes();
+      if (!strokes.length) return;
+      const t0 = strokes[0][0].t;
+      localFeedback.push({
+        id: Date.now(),
+        char: kanaSelect.value,
+        neatness: neatnessSelect.value,
+        strict: strictBox.checked,
+        kind,
+        note: noteBox.value.trim(),
+        result: lastResult ? describe(lastResult) : '',
+        // points as [x, y, ms since the drawing started], rounded to keep the file small
+        strokes: strokes.map(s => s.map(p => [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.t - t0)])),
+      });
+      store.set(FB_KEY, localFeedback);
+      document.getElementById('saved').textContent = `Saved: ${LABEL[kind]}. Press Enter for the next one.`;
+      showFeedback();
+    }
+    document.getElementById('fb-rejected').addEventListener('click', () => saveFeedback('rejected'));
+    document.getElementById('fb-passed').addEventListener('click', () => saveFeedback('passed'));
+
+    function showFeedback() {
+      const list = allFeedback();
+      document.getElementById('fb-count').textContent =
+        `${list.length} saved (${localFeedback.length} not yet in feedback.json)`;
+      const ul = document.getElementById('fb-list');
+      ul.innerHTML = '';
+      for (const f of list) {
+        const li = document.createElement('li');
+        li.className = 'feedback-item';
+        li.textContent = `${f.char} · ${f.neatness}${f.strict ? ' · strict' : ''} · ${LABEL[f.kind]}` +
+          ` (checker said: ${f.result})${f.note ? ` – "${f.note}"` : ''}`;
+        if (localFeedback.includes(f)) {     // only unsaved ones can be removed here
+          const del = document.createElement('button');
+          del.textContent = 'Remove';
+          del.addEventListener('click', () => {
+            localFeedback = localFeedback.filter(x => x !== f);
+            store.set(FB_KEY, localFeedback);
+            showFeedback();
+          });
+          li.appendChild(del);
+        }
+        ul.appendChild(li);
+      }
+    }
+
     document.getElementById('download').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(allDrawings())], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(allFeedback())], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'drawings.json';
+      a.download = 'feedback.json';
       a.click();
       URL.revokeObjectURL(a.href);
     });
-
-    // ---------- Check every saved drawing ----------
-    // Good drawings should pass; bad drawings should not.
-    function runDrawings() {
-      const list = allDrawings();
-      document.getElementById('rec-count').textContent =
-        `${list.length} drawings saved (${localDrawings.length} not yet in drawings.json)`;
-
-      const out = document.getElementById('drawings-out');
-      if (!list.length) { out.textContent = 'None yet.'; return; }
-
-      const number = {};   // counts drawings per kana + label, for names like "good あ #3"
-      let good = 0, goodOk = 0, bad = 0, badOk = 0;
-      const wrongResults = [];
-      for (const d of list) {
-        const key = `${d.label} ${d.char}`;
-        number[key] = (number[key] || 0) + 1;
-        const r = check(d.strokes, byChar[d.char], all, opts());
-        const passed = r.status === 'pass';
-        if (d.label === 'good') { good++; if (passed) goodOk++; else wrongResults.push(`${key} #${number[key]} gave ${describe(r)}`); }
-        else { bad++; if (!passed) badOk++; else wrongResults.push(`${key} #${number[key]} gave ${describe(r)}`); }
-      }
-
-      const line = (label, ok, total) =>
-        `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
-      out.innerHTML = '<ul>' +
-        line('Good drawings pass', goodOk, good) +
-        line('Bad drawings rejected', badOk, bad) + '</ul>' +
-        (wrongResults.length
-          ? '<p>Results that don\'t match their label:</p><ul>' + wrongResults.map(w => `<li class="bad">${w}</li>`).join('') + '</ul>'
-          : '');
-    }
 
     // ---------- Self-test (KanjiVG models) ----------
 
@@ -268,12 +311,8 @@
 
     // ---- Helpers for making natural variations (on the 109 x 109 KanjiVG grid) ----
     const lenOf = st => st.slice(1).reduce((L, p, i) => L + Math.hypot(p[0] - st[i][0], p[1] - st[i][1]), 0);
-    // How far a stroke bows from the line between its ends, relative to that line
-    function bowOf(st) {
-      const a = st[0], b = st.at(-1), cx = b[0] - a[0], cy = b[1] - a[1], c = Math.hypot(cx, cy);
-      if (c < 5) return 1;
-      return Math.max(...st.map(p => Math.abs((p[0] - a[0]) * cy - (p[1] - a[1]) * cx) / c)) / c;
-    }
+    // How far a stroke bows from the line between its ends (the checker's own measure)
+    const bowOf = st => bow(st.map(toXY));
     // Total turning along a stroke in degrees (loops turn a lot)
     function totalTurn(st) {
       let t = 0;
@@ -301,37 +340,19 @@
       return [[a[0] - (dx * c - dy * s) / l * L, a[1] - (dx * s + dy * c) / l * L], ...st];
     }
 
-    // Cuts a stroke off where its hook starts: the sharpest turn in its last 40%
+    // Cuts a stroke off where its hook starts (using the checker's own hook finder)
     function cutHook(st) {
-      let len = 0;
-      const seg = [];
-      for (let i = 1; i < st.length; i++) { const q = Math.hypot(st[i][0] - st[i - 1][0], st[i][1] - st[i - 1][1]); seg.push(q); len += q; }
-      const r = [st[0]];
-      let acc = 0, i = 1;
-      for (let k = 1; k < 39; k++) {
-        const t = k * len / 39;
-        while (i < st.length && acc + seg[i - 1] < t) { acc += seg[i - 1]; i++; }
-        const f = seg[i - 1] ? (t - acc) / seg[i - 1] : 0;
-        r.push([st[i - 1][0] + f * (st[i][0] - st[i - 1][0]), st[i - 1][1] + f * (st[i][1] - st[i - 1][1])]);
-      }
-      r.push(st[st.length - 1]);
-      const angle = (a, b) => Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b))))) * 180 / Math.PI;
-      let best = [0, 39];
-      for (let j = 24; j < 38; j++) {
-        const t = angle([r[j][0] - r[j - 2][0], r[j][1] - r[j - 2][1]], [r[j + 2][0] - r[j][0], r[j + 2][1] - r[j][1]]);
-        if (t > best[0]) best = [t, j];
-      }
-      return r.slice(0, best[1] + 1);
+      const h = testing.findHook(st.map(toXY), testing.HOOK_TURN_MODEL);
+      return h < 0 ? st : st.slice(0, h + 1);
     }
 
-    function runSelfTest() {
-      const neatness = neatnessSelect.value;
+    function selfTestLevel(neatness) {
       const pr = NEATNESS[neatness];
       const sh = pr.shape;
       const html = [`<p>Profile: average ${pr.mean}, worst stroke ${pr.worst}, stretch ${pr.stretch}×, ` +
         `elastic slide ${pr.band}, length balance ${pr.lengthTol === null ? 'off' : '±' + pr.lengthTol * 100 + '%'}, ` +
         `shape ${sh ? `curves ≥${sh.bow * 100}%, smooth turns <${sh.turn}°, corners ${sh.corner === null ? 'off' : '≥' + sh.corner + '°'}` : 'off'}</p>` +
-        `<p>The self-test checks both strict settings itself; the Strict tick box only affects your drawings.</p>`];
+        ''];
       const loose = { neatness }, strict = { neatness, strict: true };
       const fails = [];
 
@@ -479,13 +500,19 @@
       if (fails.length) {
         html.push('<p>Failures:</p><ul>' + fails.map(f => `<li class="bad">${f}</li>`).join('') + '</ul>');
       }
-      document.getElementById('out').innerHTML = html.join('');
+      return `<h3>${neatness}</h3>` + html.join('');
     }
 
-    neatnessSelect.addEventListener('change', () => { runDrawings(); runSelfTest(); showLiveResult(); });
-    strictBox.addEventListener('change', () => { runDrawings(); showLiveResult(); });
-    runDrawings();
-    runSelfTest();
+
+    // Runs on request only (about 4,000 checks per level)
+    document.getElementById('run-self-test').addEventListener('click', () => {
+      const out = document.getElementById('out');
+      out.textContent = 'Running…';
+      setTimeout(() => { out.innerHTML = LEVELS.map(selfTestLevel).join(''); }, 30);
+    });
+
+    showStep();
+    showFeedback();
   </script>
 </body>
 </html>
