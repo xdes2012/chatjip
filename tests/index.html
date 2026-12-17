@@ -32,6 +32,7 @@
       <option selected>fair</option>
       <option>rigorous</option>
     </select>
+    <label><input type="checkbox" id="strict"> Strict</label>
   </p>
 
   <h2>Record</h2>
@@ -71,7 +72,8 @@
     const all = prepareKana(data.kana);
     const byChar = Object.fromEntries(all.map(k => [k.char, k]));
     const raw = Object.fromEntries(data.kana.map(k => [k.char, k.strokes]));
-    const opts = () => ({ neatness: neatnessSelect.value });
+    const strictBox = document.getElementById('strict');
+    const opts = () => ({ neatness: neatnessSelect.value, strict: strictBox.checked });
 
     // ---------- Saved drawings ----------
     // Committed drawings come from drawings.json; new ones are kept in this
@@ -112,7 +114,7 @@
     const resultEl = document.getElementById('rec-result');
 
     function describe(r) {
-      if (r.status === 'pass') return `pass (score ${r.score.toFixed(3)})`;
+      if (r.status === 'pass') return `pass – ${r.form} (score ${r.score.toFixed(3)})`;
       if (r.status === 'wrong') {
         const m = r.mistakes.map(m => m.type === 'order'
           ? `stroke ${m.stroke} should be stroke ${m.shouldBe}`
@@ -122,12 +124,14 @@
       return r.status;
     }
 
+    let shownForm = 'textbook';   // the form "Show model" draws: the one that passed, else textbook
     function showLiveResult() {
       const strokes = pad.getStrokes();
-      if (!strokes.length) { resultEl.textContent = ''; return; }
-      const r = check(strokes, byChar[kanaSelect.value], all, opts());
-      resultEl.textContent = describe(r);
-      resultEl.className = r.status === 'pass' ? 'ok' : r.status === 'wrong' ? 'bad' : '';
+      const r = strokes.length ? check(strokes, byChar[kanaSelect.value], all, opts()) : null;
+      resultEl.textContent = r ? describe(r) : '';
+      resultEl.className = r && r.status === 'pass' ? 'ok' : r && r.status === 'wrong' ? 'bad' : '';
+      const form = r && r.status === 'pass' ? r.form : 'textbook';
+      if (form !== shownForm) { shownForm = form; drawModel(); }
     }
 
     const pad = createPad(
@@ -153,7 +157,8 @@
       ctx.lineWidth = 6;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      for (const st of raw[kanaSelect.value]) {
+      const form = byChar[kanaSelect.value].forms.find(f => f.name === shownForm) || byChar[kanaSelect.value].forms[0];
+      for (const st of form.raw) {
         ctx.beginPath();
         st.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
         ctx.stroke();
@@ -261,19 +266,48 @@
       });
     }
 
+    // Cuts a stroke off where its hook starts: the sharpest turn in its last 40%
+    function cutHook(st) {
+      let len = 0;
+      const seg = [];
+      for (let i = 1; i < st.length; i++) { const q = Math.hypot(st[i][0] - st[i - 1][0], st[i][1] - st[i - 1][1]); seg.push(q); len += q; }
+      const r = [st[0]];
+      let acc = 0, i = 1;
+      for (let k = 1; k < 39; k++) {
+        const t = k * len / 39;
+        while (i < st.length && acc + seg[i - 1] < t) { acc += seg[i - 1]; i++; }
+        const f = seg[i - 1] ? (t - acc) / seg[i - 1] : 0;
+        r.push([st[i - 1][0] + f * (st[i][0] - st[i - 1][0]), st[i - 1][1] + f * (st[i][1] - st[i - 1][1])]);
+      }
+      r.push(st[st.length - 1]);
+      const angle = (a, b) => Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b))))) * 180 / Math.PI;
+      let best = [0, 39];
+      for (let j = 24; j < 38; j++) {
+        const t = angle([r[j][0] - r[j - 2][0], r[j][1] - r[j - 2][1]], [r[j + 2][0] - r[j][0], r[j + 2][1] - r[j][1]]);
+        if (t > best[0]) best = [t, j];
+      }
+      return r.slice(0, best[1] + 1);
+    }
+
     function runSelfTest() {
       const neatness = neatnessSelect.value;
       const pr = NEATNESS[neatness];
+      const sh = pr.shape;
       const html = [`<p>Profile: average ${pr.mean}, worst stroke ${pr.worst}, stretch ${pr.stretch}×, ` +
-        `elastic slide ${pr.band}, length balance ${pr.lengthTol === null ? 'off' : '±' + pr.lengthTol * 100 + '%'}</p>`];
+        `elastic slide ${pr.band}, length balance ${pr.lengthTol === null ? 'off' : '±' + pr.lengthTol * 100 + '%'}, ` +
+        `shape ${sh ? `curves ≥${sh.bow * 100}%, smooth turns <${sh.turn}°, corners ${sh.corner === null ? 'off' : '≥' + sh.corner + '°'}` : 'off'}</p>` +
+        `<p>The self-test checks both strict settings itself; the Strict tick box only affects your drawings.</p>`];
+      const loose = { neatness }, strict = { neatness, strict: true };
       const fails = [];
 
-      // 1. Every model passes as itself
+      // 1. Every model passes as itself, with strict off and on
       let selfPass = 0;
       for (const k of all) {
-        const r = check(raw[k.char], k, all, opts());
-        if (r.status === 'pass') selfPass++;
-        else fails.push(`${k.char} model did not pass as itself (${r.status})`);
+        for (const o of [loose, strict]) {
+          const r = check(raw[k.char], k, all, o);
+          if (r.status === 'pass') selfPass++;
+          else fails.push(`${k.char} model did not pass as itself (${o.strict ? 'strict' : 'not strict'}: ${r.status})`);
+        }
       }
 
       // 2. Every model fails as every other kana with the same stroke count
@@ -283,8 +317,9 @@
           if (t === k || raw[t.char].length !== raw[k.char].length) continue;
           if ((k.char === 'へ' && t.char === 'ヘ') || (k.char === 'ヘ' && t.char === 'へ')) continue;
           crossTotal++;
-          const r = check(raw[k.char], t, all, opts());
-          if (r.status === 'no-match') crossOk++;
+          const r = check(raw[k.char], t, all, loose);
+          // "wait" also counts: the target may accept more strokes (like 2-stroke そ)
+          if (r.status === 'no-match' || r.status === 'wait') crossOk++;
           else fails.push(`${k.char} model gave "${r.status}" as ${t.char}`);
         }
       }
@@ -296,38 +331,66 @@
       for (const k of all) {
         for (let i = 0; i < 5; i++) {
           wobbleTotal++;
-          const r = check(wobble(raw[k.char], rand), k, all, opts());
+          const r = check(wobble(raw[k.char], rand), k, all, loose);
           if (r.status === 'pass') wobbleOk++;
           else wobbleFails[k.char] = (wobbleFails[k.char] || 0) + 1;
         }
       }
 
       // 4. Swapped and reversed strokes are caught as "wrong" with the right reason
+      //    (strict on, since some swaps are accepted alternative orders)
       let wrongTotal = 0, wrongOk = 0;
       for (const k of all) {
         const s = raw[k.char];
         if (s.length >= 2) {
           wrongTotal++;
           const swapped = [s[1], s[0], ...s.slice(2)];
-          const r = check(swapped, k, all, opts());
+          const r = check(swapped, k, all, strict);
           if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'order')) wrongOk++;
           else fails.push(`${k.char} strokes 1↔2 swapped gave "${r.status}"`);
         }
         const longest = s.reduce((best, st, i) => (st.length > s[best].length ? i : best), 0);
         wrongTotal++;
         const reversed = s.map((st, i) => (i === longest ? [...st].reverse() : st));
-        const r = check(reversed, k, all, opts());
+        const r = check(reversed, k, all, strict);
         if (r.status === 'wrong' && r.mistakes.some(m => m.type === 'direction' && m.stroke === longest + 1)) wrongOk++;
         else fails.push(`${k.char} stroke ${longest + 1} reversed gave "${r.status}"`);
+      }
+
+      // 5. Variant forms pass with strict off and are rejected with strict on
+      let variantTotal = 0, variantOk = 0;
+      for (const k of all) {
+        for (const f of k.forms.slice(1)) {
+          variantTotal += 2;
+          if (check(f.raw, k, all, loose).status === 'pass') variantOk++;
+          else fails.push(`${k.char} ${f.name} variant did not pass with strict off`);
+          if (check(f.raw, k, all, strict).status !== 'pass') variantOk++;
+          else fails.push(`${k.char} ${f.name} variant passed with strict on`);
+        }
+      }
+
+      // 6. Textbook forms with their hooks cut off pass with strict off and are rejected with strict on
+      let hookTotal = 0, hookOk = 0;
+      for (const k of all) {
+        const f = k.forms[0];
+        if (!f.hooks.some(h => h)) continue;
+        const s = f.raw.map((st, i) => (f.hooks[i] ? cutHook(st) : st));
+        hookTotal += 2;
+        if (check(s, k, all, loose).status === 'pass') hookOk++;
+        else fails.push(`${k.char} without hooks did not pass with strict off`);
+        if (check(s, k, all, strict).status !== 'pass') hookOk++;
+        else fails.push(`${k.char} without hooks passed with strict on`);
       }
 
       const line = (label, ok, total) =>
         `<li class="${ok === total ? 'ok' : 'bad'}">${label}: ${ok} / ${total}</li>`;
       html.push('<ul>',
-        line('Models pass as themselves', selfPass, all.length),
+        line('Models pass as themselves (strict off and on)', selfPass, all.length * 2),
         line('Models fail as other kana', crossOk, crossTotal),
         line('Wobbly copies pass', wobbleOk, wobbleTotal),
         line('Swapped/reversed strokes caught as wrong', wrongOk, wrongTotal),
+        line('Variant forms: pass with strict off, rejected with strict on', variantOk, variantTotal),
+        line('Dropped hooks: pass with strict off, rejected with strict on', hookOk, hookTotal),
         '</ul>');
 
       if (Object.keys(wobbleFails).length) {
@@ -341,6 +404,7 @@
     }
 
     neatnessSelect.addEventListener('change', () => { runDrawings(); runSelfTest(); showLiveResult(); });
+    strictBox.addEventListener('change', () => { runDrawings(); showLiveResult(); });
     runDrawings();
     runSelfTest();
   </script>

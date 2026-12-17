@@ -28,14 +28,22 @@ Neatness profiles (in `kana/js/checker.js`):
 | Width/height stretch | 2× | 1.5× | 1.2× |
 | Elastic slide (of 20 points) | 4 | 3 | 2 |
 | Stroke length balance | off | ±50% | ±30% |
+| Curves stay curves (model stroke clearly curved) | off | bow ≥ 40% of model's | bow ≥ 60% |
+| No sharp corners on smooth strokes | off | sharpest turn < 80° | < 60° |
+| Corners stay corners (model turns > 70°) | off | off | turn ≥ 45° |
+
+- At every level: stroke order and direction enforced, the lookalike check, and the swapped-similar-strokes order check.
+- The shape check leaves out a stroke's hook. If no clear hook is drawn, sharp turns in its last 20% are ignored.
+- へ/ヘ: never treated as lookalikes of each other. Otherwise the general levels decide: lenient accepts either shape for either, rigorous wants the peak to match.
 
 Customisation (colours, grid type dots/lines and their settings, pen thickness, pencil/pen style) comes in its own settings step after the game loop. Pencil = even line; pen = width varies with speed (plus real pressure where the device has it).
 
 ## Checker rules
 - **Stroke order and direction are always enforced**, using the textbook order.
 - Size and position on the pad don't matter (the drawing is normalised to the kana's box).
-- A drawing must match the target **better than every other kana with the same stroke count**.
-- へ and ヘ: either is accepted for either target at lenient neatness. At higher neatness, the peak's sharpness must match (へ rounded, ヘ sharp).
+- A drawing is rejected if **another kana with the same stroke count is a clearly better match**.
+- **One textbook model per kana (KanjiVG)**, plus rule-built variant forms with strict mode off. On a pass, the closest form is shown.
+- **Hooked strokes** (textbook hane): い1, か1, き3, け1, こ1, さ2, せ2, た3, な3, に1, は1, ほ1, り1, オ2, カ1, ホ2. More can be added case by case.
 
 ### Accepted only with strict mode off
 - **Alternative stroke orders:**
@@ -47,9 +55,10 @@ Customisation (colours, grid type dots/lines and their settings, pen thickness, 
   - ヲ: フ-shape (top + sweep as one stroke) → middle horizontal; or top → sweep → middle
 - **Joined / split strokes:** き (3+4 joined), さ (2+3), り (1+2), ふ (1+2), そ (split into 2).
 - **Dropped hooks:** any hook may be dropped.
+- **Style forms** (case by case, as they come up): e.g. a leaned or straighter stroke, built from the textbook form with a rule.
 
 ### Strict mode
-- No alternative orders, no joined/split variants, all hooks required.
+- Textbook (KanjiVG) form only: no alternative orders, no joined/split variants, no style or font forms, all hooks required.
 
 ### Never accepted
 - Alternative orders for な, た, ナ, メ, ヌ.
@@ -87,10 +96,21 @@ Customisation (colours, grid type dots/lines and their settings, pen thickness, 
    - 4a core match + wrong-order/direction diagnosis + self-test
    - 4b test kit (record and run; drawings saved in `tests/`)
    - 4c record a test set, tune neatness
-   - 4d variants + strict mode
-   - 4e specific rules (end loops, starting strokes, へ peak, さ/き guard)
+   - 4d variants + strict mode + shape check ✔
+   - 4e specific rules (end loops, starting strokes, さ/き guard)
    - 4f accidental lifts
 5. Game loop (round logic, practice mode, learning rules, audio-only vs text mode, kana selection)
 6. Audio files
 7. Settings step (strictness, neatness, quickness, customisation)
 8. Later: words, logins, stats, chat
+
+## Planned: font-based handwriting forms
+- Idea: warp KanjiVG's strokes onto the centrelines of handwriting-style fonts, so each font becomes another accepted form (strict mode off). Stroke order, direction and count stay KanjiVG's; only the shape takes the font's style.
+- Python script: font glyph → skeleton (centreline) → smooth non-rigid warp of KanjiVG's strokes onto it, plus an overlay sheet per font for review.
+- **Review the fonts first:** neat, handwriting-like, free (OFL), covering all kana (and ideally the kanji KanjiVG covers), and reflecting writing styles that genuinely differ from KanjiVG. Candidates to look at: Klee One, Zen Kurenaido, Yomogi.
+- Could also give the answer animation a handwriting style.
+- After the core checker and the game loop.
+
+## Testing
+- Self-tests and recorded drawings on `tests/index.html`.
+- Real handwriting is tested as kana (and later kanji) are learned; anything unfairly rejected or wrongly accepted gets fixed case by case.
